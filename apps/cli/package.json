@@ -10,6 +10,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@earendil-works/pi-tui": "1.11.0",
     "@keel/core": "workspace:*",
     "@keel/protocol": "workspace:*",
     "@keel/daemon": "workspace:*",

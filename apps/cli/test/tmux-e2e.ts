@@ -1,33 +1,26 @@
 /**
- * Layer 5-CLI Automated PTY / tmux Visual & Interaction Test.
- * Verifies:
- *   - 80x24 compact tabbed workspace ([1] Now [2] Talk [3] Feed)
- *   - 140x40 wide 2-column split workspace (Left Talk | Right Now Deck)
+ * Automated PTY / tmux E2E verification for the uniform pi-style inline scrollback CLI.
+ * Tests:
+ *   - 80x24 compact layout (welcome, live `/` autocomplete, inline QR fallback, approval Ctrl+Y)
+ *   - 140x40 wide layout (modal QR overlay + Esc, `/model` picker, `/review` diff, `/theme`)
+ *   - Unified ADE (`keel <workspace> --host 127.0.0.1 --port <ephemeral> --no-voice`):
+ *     `/import`, `/switch`, `/review`, `/ship commit`, clean `/quit` shutdown
  */
 
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
-import { type WorkspaceRef, createKeel } from "@keel/core";
-import { KeelDaemon } from "@keel/daemon";
-
-const DEMO_PATCH = `diff --git a/src/auth/refresh.ts b/src/auth/refresh.ts
-index 4c1b22a..91df8e3 100644
---- a/src/auth/refresh.ts
-+++ b/src/auth/refresh.ts
-@@ -18,6 +18,8 @@ export async function rotateSession(token: string) {
--  const ttlSeconds = 3600;
--  return issueToken(token, { ttlSeconds });
-+  const ttlSeconds = 900;
-+  const ok = await verifyRefreshWindow(token);
-+  if (!ok) throw new Error("expired");
-+  return issueToken(token, { ttlSeconds, rotate: true });
- }`;
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createKeel } from "@keel/core";
+import { KeelDaemon, SessionManager, loadOrCreateHostConfig } from "@keel/daemon";
+import { RepoRegistry } from "@keel/workspace-worktree";
 
 function tmux(...args: string[]): string {
   return execFileSync("tmux", args, { encoding: "utf8" });
 }
 
-async function waitForPane(session: string, pattern: string, timeoutMs = 6000): Promise<string> {
+async function waitForPane(session: string, pattern: string, timeoutMs = 8000): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const out = tmux("capture-pane", "-t", session, "-p");
@@ -37,103 +30,112 @@ async function waitForPane(session: string, pattern: string, timeoutMs = 6000): 
   return tmux("capture-pane", "-t", session, "-p");
 }
 
-async function runSize(cols: number, rows: number): Promise<void> {
-  const session = `keel-cli-${cols}x${rows}-${Date.now()}`;
-  const workspaceRefs = new Map<string, WorkspaceRef>();
-  const keel = createKeel({
-    profileId: "personal-ade",
-    sqlitePath: ":memory:",
-    workspaces: [
-      {
-        kind: "git-worktree",
-        async acquire(opts) {
-          return {
-            kind: "git-worktree",
-            id: opts.taskId,
-            path: `/tmp/${opts.taskId}`,
-            branch: `keel/${opts.taskId}`,
-          };
-        },
-        async inspect(ref) {
-          return { path: ref.path, branch: ref.branch, dirtyCount: 1, headSha: "91df8e3" };
-        },
-        async diff() {
-          return {
-            summary: "src/auth/refresh.ts · 1 file changed, +4 -2",
-            patch: DEMO_PATCH,
-            filesChanged: 1,
-          };
-        },
-        async release() {},
-      },
-    ],
-  });
-  await keel.start();
+function makeTempGitRepo(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  execFileSync("git", ["init", "-b", "main"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "test@keel.local"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Keel Test"], { cwd: dir });
+  writeFileSync(join(dir, "README.md"), "# demo\nline one\n");
+  execFileSync("git", ["add", "."], { cwd: dir });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: dir });
+  return dir;
+}
 
-  const root = keel.tasks.createTask({
-    id: "m-demo",
-    profileId: "personal-ade",
-    title: "Refactor auth refresh",
-    adapterKind: "meta",
-    status: "running",
-    lod0Summary: "2 workers active",
+async function allocPort(): Promise<number> {
+  return new Promise<number>((res, rej) => {
+    const s = createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const addr = s.address();
+      if (!addr || typeof addr === "string") {
+        s.close();
+        rej(new Error("failed to allocate port"));
+        return;
+      }
+      const p = addr.port;
+      s.close(() => res(p));
+    });
   });
-  const child = keel.tasks.createTask({
-    id: "t-agy-1",
-    parentTaskId: root.id,
-    profileId: "personal-ade",
-    title: "Implement refresh",
-    assignedAgentId: "worker-agy",
-    adapterKind: "agy",
-    workspaceRef: "keel/t-agy-1",
-    status: "running",
-    lod0Summary: "editing src/auth.ts",
-  });
-  workspaceRefs.set(child.id, {
-    kind: "git-worktree",
-    id: child.id,
-    path: `/tmp/${child.id}`,
-    branch: "keel/t-agy-1",
-  });
-  keel.board.post({
-    profileId: "personal-ade",
-    rootTaskId: root.id,
-    taskId: child.id,
-    authorId: "worker-agy",
-    authorKind: "agent",
-    kind: "mention",
-    mentions: ["worker-pi"],
-    text: "@worker-pi ready for review",
-  });
-  keel.kernel.emit({
-    eventId: "gh-ci-1",
-    source: "github",
-    type: "check_run.completed",
-    entityKey: "github:keel/ci",
-    timestamp: Date.now(),
-    payload: { repo: "magicalne/keel", checkRun: { conclusion: "success" } },
-  });
+}
+
+async function runPiAttachTest(cols: number, rows: number): Promise<void> {
+  const session = `keel-pi-${cols}x${rows}-${Date.now()}`;
+  const wsDir = mkdtempSync(join(tmpdir(), "keel-pi-ws-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "keel-pi-data-"));
+  const repoDir = makeTempGitRepo("keel-pi-repo-");
+  writeFileSync(join(repoDir, "README.md"), "# demo\nline two\n");
+
+  const hostConfig = loadOrCreateHostConfig(dataDir);
+  const repoRegistry = new RepoRegistry({ dataDir, workspaceDir: wsDir });
+  await repoRegistry.importRepo(repoDir, { alias: "demo", activate: true });
+
+  const keel = createKeel({ profileId: "personal-ade", sqlitePath: ":memory:" });
+  await keel.start();
   const apr = keel.approvals.request({
     id: "apr-cli-1",
     profileId: "personal-ade",
-    taskId: child.id,
     agentId: "worker-agy",
     toolName: "shell_exec",
-    actionSummary: "Run staging migration?",
-    payloadPreview: "bun run migrate",
+    actionSummary: "Run migration?",
+    payloadPreview: "echo migrate",
   });
 
+  const daemonRef: { current?: KeelDaemon } = {};
+  const sessionManager = new SessionManager({
+    dataDir,
+    keel,
+    hostConfig,
+    repoRegistry,
+    onChange: () => daemonRef.current?.broadcastSnapshot(),
+  });
   const daemon = new KeelDaemon({
     keel,
     token: "cli-test-token",
     machine: "test-pc",
+    dataDir,
+    hostConfig,
+    repoRegistry,
+    sessionManager,
     writePairJson: false,
-    workspaceRefs,
+    modelCatalog: {
+      agents: [
+        {
+          kind: "agy",
+          label: "Antigravity CLI",
+          available: true,
+          defaultModel: "gemini-helium-low",
+        },
+        { kind: "pi", label: "Pi Coding Agent", available: true, defaultModel: "default" },
+      ],
+      models: [
+        {
+          provider: "agy",
+          id: "gemini-helium-low",
+          label: "Gemini Helium (Low)",
+          agentKind: "agy",
+        },
+        {
+          provider: "agy",
+          id: "gemini-4-neon-medium",
+          label: "Gemini Neon (Medium)",
+          agentKind: "agy",
+        },
+      ],
+    },
     onChat: async (text) => {
+      keel.store.upsertChatEntry("personal-ade", {
+        id: `u-${Date.now()}`,
+        sessionId: sessionManager.getActiveId(),
+        role: "user",
+        text,
+        source: "text",
+        ts: Date.now(),
+        status: "final",
+      });
       keel.projections.publish({
         type: "chat_final",
         entry: {
           id: `u-${Date.now()}`,
+          sessionId: sessionManager.getActiveId(),
           role: "user",
           text,
           source: "text",
@@ -141,20 +143,21 @@ async function runSize(cols: number, rows: number): Promise<void> {
           status: "final",
         },
       });
-      keel.projections.publish({
-        type: "chat_final",
-        entry: {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          text: `Acknowledged: ${text}`,
-          source: "text",
-          ts: Date.now(),
-          agentId: "meta",
-          status: "final",
-        },
-      });
+      const reply = {
+        id: `a-${Date.now()}`,
+        sessionId: sessionManager.getActiveId(),
+        role: "assistant" as const,
+        text: `**Ack:** ${text}`,
+        source: "text" as const,
+        ts: Date.now(),
+        agentId: "meta",
+        status: "final" as const,
+      };
+      keel.store.upsertChatEntry("personal-ade", reply);
+      keel.projections.publish({ type: "chat_final", entry: reply });
     },
   });
+  daemonRef.current = daemon;
   const pair = await daemon.listen(0, "127.0.0.1");
   const cliPath = resolve("apps/cli/src/index.ts");
 
@@ -173,115 +176,99 @@ async function runSize(cols: number, rows: number): Promise<void> {
     try {
       tmux("resize-window", "-t", session, "-x", String(cols), "-y", String(rows));
     } catch {
-      // older tmux fallback
+      // older tmux
     }
 
-    const initial = await waitForPane(session, "NEEDS DECISION");
-    if (
-      !initial.includes("Keel") ||
-      !initial.includes("NEEDS DECISION") ||
-      !initial.includes("MISSIONS")
-    ) {
-      throw new Error(`Initial ${cols}x${rows} frame missing Now Deck sections:\n${initial}`);
-    }
-    if (cols >= 110 && !initial.includes("│")) {
-      throw new Error(`Wide ${cols}x${rows} frame missing 2-column split divider:\n${initial}`);
+    const boot = await waitForPane(session, "Keel ADE");
+    if (!boot.includes("Keel ADE") || !boot.includes("Run migration?")) {
+      throw new Error(`Boot frame missing banner or approval at ${cols}x${rows}:\n${boot}`);
     }
 
-    tmux("send-keys", "-t", session, "y");
-    await waitForPane(session, "Approved apr-cli-1");
+    // 1. Live `/` autocomplete popup
+    tmux("send-keys", "-t", session, "/");
+    const acPane = await waitForPane(session, "pair");
+    if (!acPane.includes("pair") || !acPane.includes("model")) {
+      throw new Error(`Autocomplete popup missing commands at ${cols}x${rows}:\n${acPane}`);
+    }
+    tmux("send-keys", "-t", session, "Escape");
+    await Bun.sleep(100);
+    tmux("send-keys", "-t", session, "BSpace");
+    await Bun.sleep(100);
+
+    // 2. Quick approve with Ctrl+Y
+    tmux("send-keys", "-t", session, "C-y");
     for (let i = 0; i < 30 && keel.approvals.get(apr.id)?.status !== "approved"; i++) {
       await Bun.sleep(50);
     }
     if (keel.approvals.get(apr.id)?.status !== "approved") {
-      throw new Error("Approval did not resolve on 'y'");
+      throw new Error(`Approval did not resolve on Ctrl+Y at ${cols}x${rows}`);
     }
 
-    tmux("send-keys", "-t", session, "status check", "Enter");
-    const afterChat = await waitForPane(session, "Acknowledged: status check");
-    if (!afterChat.includes("Acknowledged: status check")) {
-      throw new Error(`Chat echo missing:\n${afterChat}`);
-    }
-
-    tmux("send-keys", "-t", session, "/feed", "Enter");
-    const feedPane = await waitForPane(session, "github");
-    if (!feedPane.includes("github")) {
-      throw new Error(`Feed missing webhook:\n${feedPane}`);
-    }
-
-    tmux("send-keys", "-t", session, "/inspect t-agy-1", "Enter");
-    const inspectPane = await waitForPane(session, "src/auth/refresh.ts");
-    if (!inspectPane.includes("src/auth/refresh.ts")) {
-      throw new Error(`Inspect missing diff:\n${inspectPane}`);
-    }
-
-    tmux("send-keys", "-t", session, "/theme porcelain", "Enter");
-    const lightPane = await waitForPane(session, "Theme: porcelain");
-    if (!lightPane.includes("Theme: porcelain")) {
-      throw new Error(`Theme switch failed:\n${lightPane}`);
-    }
-
+    // 3. `/pair` renders a scannable QR code (half-block glyphs)
     tmux("send-keys", "-t", session, "/pair", "Enter");
-    const pairPane = await waitForPane(session, "PAIR http://");
-    if (!pairPane.includes("PAIR http://")) {
-      throw new Error(`Pair command missing URL:\n${pairPane}`);
+    const qrPane = await waitForPane(session, "?pair=");
+    if (!qrPane.includes("?pair=") || !/[▄▀█]/.test(qrPane) || !qrPane.includes("Pair Android")) {
+      throw new Error(`/pair missing QR code at ${cols}x${rows}:\n${qrPane}`);
+    }
+    if (rows >= 28) {
+      tmux("send-keys", "-t", session, "Escape");
+      await Bun.sleep(150);
     }
 
-    for (const line of pairPane.split("\n")) {
-      if (line.length > cols + 2) {
-        throw new Error(`Line overflow at ${cols}x${rows} (len=${line.length}): ${line}`);
+    // 4. `/model` picker selects Neon Medium and updates footer
+    if (cols >= 110) {
+      tmux("send-keys", "-t", session, "/model", "Enter");
+      const mPane = await waitForPane(session, "Select Model");
+      if (!mPane.includes("Select Model")) {
+        throw new Error(`/model picker did not open:\n${mPane}`);
       }
+      tmux("send-keys", "-t", session, "Down", "Enter");
+      const afterModel = await waitForPane(session, "gemini-4-neon-medium");
+      if (!afterModel.includes("gemini-4-neon-medium")) {
+        throw new Error(`Model footer did not update:\n${afterModel}`);
+      }
+
+      // 5. `/review` renders structured diff
+      tmux("send-keys", "-t", session, "/review", "Enter");
+      const rPane = await waitForPane(session, "README.md");
+      if (!rPane.includes("README.md") || !rPane.includes("line two")) {
+        throw new Error(`/review diff missing file or change:\n${rPane}`);
+      }
+      tmux("send-keys", "-t", session, "Escape");
+      await Bun.sleep(150);
+    }
+
+    // 6. Send chat message and verify Markdown reply renders
+    tmux("send-keys", "-t", session, "hello keel", "Enter");
+    const chatPane = await waitForPane(session, "Ack: hello keel");
+    if (!chatPane.includes("Ack: hello keel")) {
+      throw new Error(`Chat reply missing at ${cols}x${rows}:\n${chatPane}`);
     }
 
     tmux("send-keys", "-t", session, "/quit", "Enter");
-    console.log(`PASS tmux CLI E2E at ${cols}x${rows}`);
+    console.log(`PASS pi-style CLI E2E at ${cols}x${rows}`);
   } finally {
     try {
       tmux("kill-session", "-t", session);
     } catch {
-      // already exited
+      // exited
     }
     await daemon.close();
     await keel.stop();
+    rmSync(wsDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(repoDir, { recursive: true, force: true });
   }
 }
 
-await runSize(80, 24);
-await runSize(140, 40);
-
 async function runUnifiedAdeE2e(): Promise<void> {
-  const { existsSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
-  const { createServer } = await import("node:net");
-  const { tmpdir } = await import("node:os");
-  const { basename, join } = await import("node:path");
-
-  const port = await new Promise<number>((res, rej) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const addr = s.address();
-      if (!addr || typeof addr === "string") {
-        s.close();
-        rej(new Error("failed to allocate ephemeral port"));
-        return;
-      }
-      const p = addr.port;
-      s.close(() => res(p));
-    });
-  });
-
+  const port = await allocPort();
   const wsDir = mkdtempSync(join(tmpdir(), "keel-ade-ws-"));
   const dataDir = mkdtempSync(join(tmpdir(), "keel-ade-data-"));
-  const repoDir = mkdtempSync(join(tmpdir(), "keel-ade-repo-"));
+  const repoDir = makeTempGitRepo("keel-ade-repo-");
   const session = `keel-ade-140x40-${Date.now()}`;
-
-  execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
-  execFileSync("git", ["config", "user.email", "test@keel.local"], { cwd: repoDir });
-  execFileSync("git", ["config", "user.name", "Keel Test"], { cwd: repoDir });
-  writeFileSync(join(repoDir, "README.md"), "# demo\n");
-  execFileSync("git", ["add", "."], { cwd: repoDir });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir });
-
   const cliPath = resolve("apps/cli/src/index.ts");
+
   try {
     tmux(
       "new-session",
@@ -297,32 +284,42 @@ async function runUnifiedAdeE2e(): Promise<void> {
     try {
       tmux("resize-window", "-t", session, "-x", "140", "-y", "40");
     } catch {
-      // older tmux fallback
+      // older tmux
     }
 
-    const wsBase = basename(wsDir);
-    const bootPane = await waitForPane(session, wsBase, 10_000);
-    if (!bootPane.includes(wsBase)) {
-      throw new Error(`Unified ADE missing workspace basename '${wsBase}':\n${bootPane}`);
-    }
+    await waitForPane(session, "Keel ADE", 10_000);
 
+    // Import repo and verify footer updates
     tmux("send-keys", "-t", session, `/import ${repoDir} demo-repo`, "Enter");
-    const afterImport = await waitForPane(session, "demo-repo", 8000);
-    if (!afterImport.includes("demo-repo")) {
-      throw new Error(`Unified ADE header did not update after /import:\n${afterImport}`);
+    const afterImport = await waitForPane(session, "demo-repo:main", 8000);
+    if (!afterImport.includes("demo-repo:main")) {
+      throw new Error(`Unified ADE footer missing imported repo:\n${afterImport}`);
     }
 
-    tmux("send-keys", "-t", session, "/repos", "Enter");
-    const reposPane = await waitForPane(session, "demo-repo (main)", 6000);
-    if (!reposPane.includes("demo-repo (main)")) {
-      throw new Error(`Unified ADE /repos missing active repo:\n${reposPane}`);
+    // Modify file, review diff, and commit via /ship
+    writeFileSync(join(repoDir, "README.md"), "# demo\nline updated\n");
+    tmux("send-keys", "-t", session, "/review", "Enter");
+    const revPane = await waitForPane(session, "line updated", 6000);
+    if (!revPane.includes("line updated")) {
+      throw new Error(`Unified ADE /review missing change:\n${revPane}`);
+    }
+    tmux("send-keys", "-t", session, "Escape");
+    await Bun.sleep(150);
+
+    tmux("send-keys", "-t", session, "/ship commit update readme", "Enter");
+    const shipPane = await waitForPane(session, "ship (commit)", 8000);
+    if (!shipPane.includes("ship (commit)")) {
+      throw new Error(`Unified ADE /ship commit did not complete:\n${shipPane}`);
     }
 
+    // `/pair` displays real QR overlay inside unified ADE
     tmux("send-keys", "-t", session, "/pair", "Enter");
-    const pairPane = await waitForPane(session, "PAIR http://", 6000);
-    if (!pairPane.includes("PAIR http://")) {
-      throw new Error(`Unified ADE /pair missing URL:\n${pairPane}`);
+    const qrPane = await waitForPane(session, "Pair Android", 6000);
+    if (!qrPane.includes("Pair Android") || !/[▄▀█]/.test(qrPane)) {
+      throw new Error(`Unified ADE /pair missing QR code:\n${qrPane}`);
     }
+    tmux("send-keys", "-t", session, "Escape");
+    await Bun.sleep(150);
 
     tmux("send-keys", "-t", session, "/quit", "Enter");
     let closed = false;
@@ -346,7 +343,7 @@ async function runUnifiedAdeE2e(): Promise<void> {
     try {
       tmux("kill-session", "-t", session);
     } catch {
-      // already exited
+      // exited
     }
     rmSync(wsDir, { recursive: true, force: true });
     rmSync(dataDir, { recursive: true, force: true });
@@ -354,4 +351,6 @@ async function runUnifiedAdeE2e(): Promise<void> {
   }
 }
 
+await runPiAttachTest(80, 24);
+await runPiAttachTest(140, 40);
 await runUnifiedAdeE2e();

@@ -6,6 +6,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,6 +44,7 @@ fun KeelTopBar(
   machineName: String,
   linkStatus: LinkStatus,
   onOpenSettings: () -> Unit,
+  onOpenWorkspace: (() -> Unit)? = null,
   subtitle: String? = null,
   modifier: Modifier = Modifier,
 ) {
@@ -91,7 +93,11 @@ fun KeelTopBar(
       )
     }
     Spacer(Modifier.width(12.dp))
-    Column(modifier = Modifier.weight(1f)) {
+    Column(
+      modifier = Modifier
+        .weight(1f)
+        .then(if (onOpenWorkspace != null) Modifier.clickable(onClick = onOpenWorkspace) else Modifier),
+    ) {
       Text(
         text = title,
         style = MaterialTheme.typography.titleLargeEmphasized,

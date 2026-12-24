@@ -36,6 +36,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keel.app.data.KeelUiState
 import dev.keel.app.protocol.ChatEntryDto
@@ -45,24 +47,82 @@ import dev.keel.app.ui.theme.KeelIcons
 fun TalkScreen(
   state: KeelUiState,
   onOpenMission: (String) -> Unit,
+  onOpenSessions: () -> Unit = {},
+  onOpenModelConfig: () -> Unit = {},
+  onOpenReview: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val cs = MaterialTheme.colorScheme
   val listState = rememberLazyListState()
   val roots = state.tasks.values.filter { it.parentTaskId == null || !state.tasks.containsKey(it.parentTaskId) }
   val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+  val activeSess = state.activeSession
 
   LaunchedEffect(state.chat.size, state.streamingDeltas.size) {
     val total = state.chat.size + state.streamingDeltas.size
     if (total > 0) listState.animateScrollToItem((total - 1).coerceAtLeast(0))
   }
 
-  LazyColumn(
-    state = listState,
-    modifier = modifier.fillMaxSize().background(cs.background),
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 128.dp + navBottom),
-    verticalArrangement = Arrangement.spacedBy(18.dp),
-  ) {
+  Column(modifier = modifier.fillMaxSize().background(cs.background)) {
+    // Uniform Session & Model Pill Bar (identical controls across Meta, agy, pi, worktree sessions)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 6.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Surface(
+        onClick = onOpenSessions,
+        shape = CircleShape,
+        color = cs.surfaceContainerHigh,
+      ) {
+        Text(
+          text = activeSess?.title ?: "Meta",
+          style = MaterialTheme.typography.labelMediumEmphasized,
+          color = cs.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+      }
+      Surface(
+        onClick = onOpenModelConfig,
+        shape = CircleShape,
+        color = cs.secondaryContainer,
+        modifier = Modifier.weight(1f, fill = false),
+      ) {
+        val label = "${activeSess?.agentKind ?: state.defaultAgent} · ${activeSess?.modelId ?: state.defaultModel}"
+        Text(
+          text = label,
+          style = MaterialTheme.typography.labelSmall,
+          color = cs.onSecondaryContainer,
+          fontFamily = FontFamily.Monospace,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+      }
+      Surface(
+        onClick = onOpenReview,
+        shape = CircleShape,
+        color = cs.surfaceContainerHigh,
+      ) {
+        Text(
+          text = "Diff",
+          style = MaterialTheme.typography.labelMedium,
+          color = cs.primary,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+      }
+    }
+
+    LazyColumn(
+      state = listState,
+      modifier = Modifier.weight(1f).fillMaxWidth(),
+      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 128.dp + navBottom),
+      verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
     if (state.chat.isEmpty() && state.streamingDeltas.isEmpty()) {
       item(key = "talk-empty") {
         Column(
@@ -121,6 +181,7 @@ fun TalkScreen(
 
     items(state.streamingDeltas.entries.toList(), key = { "s-${it.key}" }) { (_, text) ->
       if (text.isNotBlank()) MetaReply(text = text, streaming = true)
+    }
     }
   }
 }

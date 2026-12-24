@@ -1,0 +1,1221 @@
+/**
+ * Uniform pi-style inline scrollback ADE built on @earendil-works/pi-tui.
+ *
+ * One chat UI, one command surface: reload seamlessly across Meta, repo-bound
+ * agy/pi sessions, and isolated git-worktree workers without agent-specific UI.
+ */
+
+import { basename } from "node:path";
+import {
+  type AutocompleteItem,
+  CombinedAutocompleteProvider,
+  Container,
+  Editor,
+  Loader,
+  Markdown,
+  type OverlayHandle,
+  ProcessTerminal,
+  type SelectItem,
+  type SlashCommand,
+  Spacer,
+  Text,
+  TuiMainScreen,
+  matchesKey,
+  truncateToWidth,
+} from "@earendil-works/pi-tui";
+import type {
+  AgentRunState,
+  AgentRuntimeInfo,
+  ApprovalRequest,
+  ClientCommand,
+  DiffFileEntry,
+  ExecutionMode,
+  ModelInfo,
+  PairInfo,
+  RepoRecord,
+  ServerProjectionEvent,
+  SessionRecord,
+  StateSnapshot,
+  ThinkingEffort,
+} from "@keel/protocol";
+import qrcode from "qrcode";
+import { WebSocket } from "ws";
+import {
+  HelpOverlay,
+  PickerOverlay,
+  QrPairOverlay,
+  ReviewOverlay,
+  TextPromptOverlay,
+} from "./overlays.ts";
+import { type KeelUiTheme, UI_THEMES } from "./theme.ts";
+
+export interface PiStyleCliOptions {
+  url: string;
+  token: string;
+  initialNotice?: string;
+  onClose?: () => Promise<void>;
+  registerNotice?: (fn: (msg: string) => void) => void;
+}
+
+interface CliState {
+  machine: string;
+  connected: boolean;
+  voiceReady: boolean;
+  ttsMuted: boolean;
+  ttsProvider: string;
+  workspaceDir: string;
+  repos: RepoRecord[];
+  activeSessionId: string;
+  sessions: SessionRecord[];
+  models: ModelInfo[];
+  agents: AgentRuntimeInfo[];
+  defaultAgent: string;
+  defaultModel: string;
+  defaultThinkingLevel: ThinkingEffort;
+  defaultMode: ExecutionMode;
+  agentState: AgentRunState;
+  statusText: string;
+  approvals: Map<string, ApprovalRequest>;
+  notice?: string;
+}
+
+export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
+  let theme: KeelUiTheme = UI_THEMES.obsidian;
+  const terminal = new ProcessTerminal();
+  const tui = new TuiMainScreen(terminal);
+
+  const state: CliState = {
+    machine: "local",
+    connected: false,
+    voiceReady: false,
+    ttsMuted: false,
+    ttsProvider: "auto",
+    workspaceDir: process.cwd(),
+    repos: [],
+    activeSessionId: "meta",
+    sessions: [],
+    models: [],
+    agents: [],
+    defaultAgent: "agy",
+    defaultModel: "gemini-helium-low",
+    defaultThinkingLevel: "off",
+    defaultMode: "accept-edits",
+    agentState: "starting",
+    statusText: "connecting…",
+    approvals: new Map(),
+    notice: opts.initialNotice,
+  };
+
+  let ws: WebSocket | undefined;
+  let closed = false;
+  let exiting = false;
+  let activeOverlay: OverlayHandle | undefined;
+  let lastSessionId = "";
+  let lastAutocompleteCwd = "";
+
+  const transcript = new Container();
+  const approvalBanner = new Text("", 1, 0);
+  const loaderSlot = new Container();
+  const statusBar = new Text("", 1, 0);
+  let activeLoader: Loader | undefined;
+  let streamingMarkdown: Markdown | undefined;
+  let streamingMsgId: string | undefined;
+  let streamingBuffer = "";
+
+  const editor = new Editor(tui, theme.editor, { paddingX: 1, autocompleteMaxVisible: 10 });
+
+  tui.addChild(transcript);
+  tui.addChild(new Spacer(1));
+  tui.addChild(approvalBanner);
+  tui.addChild(loaderSlot);
+  tui.addChild(editor);
+  tui.addChild(statusBar);
+  tui.setFocus(editor);
+
+  const activeSession = (): SessionRecord | undefined =>
+    state.sessions.find((s) => s.id === state.activeSessionId);
+
+  const activeRepo = (): RepoRecord | undefined => state.repos.find((r) => r.active);
+
+  const activeCwd = (): string =>
+    activeSession()?.cwd ?? activeRepo()?.path ?? state.workspaceDir ?? process.cwd();
+
+  const send = (cmd: ClientCommand): void => {
+    if (ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(cmd));
+    }
+  };
+
+  const closeOverlay = (): void => {
+    if (!activeOverlay) return;
+    activeOverlay.hide();
+    activeOverlay = undefined;
+    tui.setFocus(editor);
+    tui.requestRender();
+  };
+
+  const openOverlay = (
+    comp: Parameters<TuiMainScreen["showOverlay"]>[0],
+    widthPct: `${number}%` = "80%",
+  ): void => {
+    closeOverlay();
+    activeOverlay = tui.showOverlay(comp, {
+      anchor: "center",
+      width: widthPct,
+      minWidth: 44,
+      maxHeight: "90%",
+    });
+    activeOverlay.focus();
+    tui.requestRender();
+  };
+
+  const addInfo = (line: string): void => {
+    transcript.addChild(new Text(theme.muted(line), 1, 0));
+    tui.requestRender();
+  };
+
+  const addError = (line: string): void => {
+    transcript.addChild(new Text(theme.danger(`✕ ${line}`), 1, 0));
+    tui.requestRender();
+  };
+
+  const addUserBubble = (text: string, source: "text" | "voice"): void => {
+    const tag = source === "voice" ? "You (voice) › " : "You › ";
+    transcript.addChild(new Text(`${theme.userPrefix(tag)}${theme.text(text)}`, 1, 0));
+    transcript.addChild(new Spacer(1));
+  };
+
+  const addAssistantBlock = (text: string, agentLabel?: string): void => {
+    if (agentLabel) {
+      transcript.addChild(new Text(theme.secondary(`◆ ${agentLabel}`), 1, 0));
+    }
+    transcript.addChild(new Markdown(text, 1, 0, theme.markdown));
+    transcript.addChild(new Spacer(1));
+  };
+
+  const clearStreaming = (): void => {
+    streamingMarkdown = undefined;
+    streamingMsgId = undefined;
+    streamingBuffer = "";
+  };
+
+  const addWelcomeBanner = (): void => {
+    const sess = activeSession();
+    const repo = activeRepo();
+    const lines = [
+      `${theme.bold(theme.primary("◆ Keel ADE"))}  ${theme.muted(`· ${state.machine}`)}`,
+      `${theme.secondary("Workspace:")} ${theme.text(state.workspaceDir)}${repo ? `   ${theme.secondary("Repo:")} ${theme.cyan(repo.name)}${repo.branch ? theme.muted(` (${repo.branch})`) : ""}` : ""}`,
+      `${theme.secondary("Session:")}   ${theme.text(sess?.title ?? "Meta Coordinator")} ${theme.muted(`(${sess?.agentKind ?? state.defaultAgent} · ${sess?.modelId ?? state.defaultModel})`)}`,
+      "",
+      `${theme.muted("Type")} ${theme.primary("/")} ${theme.muted("for commands  ·")} ${theme.primary("@")} ${theme.muted("for files  ·")} ${theme.primary("/pair")} ${theme.muted("QR (Ctrl+Q)  ·")} ${theme.primary("/switch")} ${theme.muted("(Ctrl+K)  ·")} ${theme.primary("/model")} ${theme.muted("(Ctrl+P)")}`,
+    ];
+    transcript.addChild(new Text(lines.join("\n"), 1, 1));
+  };
+
+  const renderSnapshotTranscript = (snap: StateSnapshot, forceDivider = false): void => {
+    const changedSession = lastSessionId !== "" && lastSessionId !== state.activeSessionId;
+    transcript.clear();
+    clearStreaming();
+    if (changedSession || forceDivider) {
+      const s = activeSession();
+      const label = s ? `${s.title} (${s.agentKind} · ${s.modelId})` : state.activeSessionId;
+      transcript.addChild(new Text(theme.border(`─── Reloaded → ${label} ───`), 1, 0));
+    }
+    lastSessionId = state.activeSessionId;
+
+    if (snap.chat.length === 0) {
+      addWelcomeBanner();
+      tui.requestRender();
+      return;
+    }
+
+    for (const entry of snap.chat) {
+      if (entry.role === "user") {
+        addUserBubble(entry.text, entry.source);
+      } else if (entry.role === "assistant") {
+        addAssistantBlock(entry.text, entry.agentId);
+      } else {
+        transcript.addChild(new Text(theme.muted(entry.text), 1, 0));
+      }
+    }
+    tui.requestRender();
+  };
+
+  const updateChrome = (): void => {
+    const pending = [...state.approvals.values()].filter((a) => a.status === "pending");
+    if (pending.length > 0) {
+      const a = pending[0]!;
+      approvalBanner.setText(
+        `${theme.amber(`▲ Approval (${pending.length}):`)} ${theme.text(`${a.toolName} — ${a.actionSummary}`)}  ${theme.muted("[Ctrl+Y approve · Ctrl+N deny · /approvals]")}`,
+      );
+    } else {
+      approvalBanner.setText("");
+    }
+
+    const busy =
+      state.agentState === "thinking" ||
+      state.agentState === "working" ||
+      state.agentState === "dispatching";
+    if (busy) {
+      const msg = state.statusText || `${state.agentState}…`;
+      if (!activeLoader) {
+        activeLoader = new Loader(tui, theme.primary, theme.secondary, `${msg} (Esc to abort)`);
+        loaderSlot.addChild(activeLoader);
+        activeLoader.start();
+      } else {
+        activeLoader.setMessage(`${msg} (Esc to abort)`);
+      }
+    } else if (activeLoader) {
+      activeLoader.stop();
+      loaderSlot.clear();
+      activeLoader = undefined;
+    }
+
+    const sess = activeSession();
+    const repo = activeRepo();
+    const cols = process.stdout.columns || Number(process.env.COLUMNS) || 80;
+    const leftParts = [
+      sess ? `${sess.title} · ${sess.agentKind}` : state.defaultAgent,
+      sess?.modelId ?? state.defaultModel,
+      sess?.thinkingLevel ?? state.defaultThinkingLevel,
+      sess?.mode ?? state.defaultMode,
+    ];
+    const repoPart = repo
+      ? `${repo.name}${repo.branch ? `:${repo.branch}` : ""}`
+      : basename(state.workspaceDir);
+    const voicePart = state.voiceReady ? (state.ttsMuted ? "voice:muted" : "voice:on") : "";
+    const connPart = state.connected ? state.machine : "reconnecting…";
+    const noticePart = state.notice ? ` · ${state.notice}` : "";
+    const line = [leftParts.join(" · "), repoPart, voicePart, connPart]
+      .filter(Boolean)
+      .join("  │  ");
+    statusBar.setText(
+      theme.footerBar(truncateToWidth(` ${line}${noticePart}`, Math.max(40, cols))),
+    );
+  };
+
+  const buildSlashCommands = (): SlashCommand[] => [
+    {
+      name: "pair",
+      description: "Show scannable Android QR pairing code",
+    },
+    {
+      name: "switch",
+      description: "Reload chat UI onto another session / agent",
+      argumentHint: "<session>",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        state.sessions
+          .filter((s) => `${s.id} ${s.title}`.toLowerCase().includes(prefix.toLowerCase()))
+          .map((s) => ({
+            value: s.id,
+            label: s.title,
+            description: `${s.agentKind} · ${s.modelId}`,
+          })),
+    },
+    {
+      name: "model",
+      description: "Switch model for active session (Ctrl+P)",
+      argumentHint: "<model-id>",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        state.models
+          .filter((m) => `${m.id} ${m.label}`.toLowerCase().includes(prefix.toLowerCase()))
+          .slice(0, 20)
+          .map((m) => ({ value: m.id, label: m.id, description: m.label })),
+    },
+    {
+      name: "agent",
+      description: "Spawn repo/worktree agent or switch default",
+      argumentHint: "<agy|pi>",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        state.agents
+          .filter((a) => a.kind.toLowerCase().startsWith(prefix.toLowerCase()))
+          .map((a) => ({
+            value: a.kind,
+            label: a.kind,
+            description: a.available ? a.label : `${a.label} (not found)`,
+          })),
+    },
+    {
+      name: "effort",
+      description: "Set reasoning effort",
+      argumentHint: "<off|low|medium|high|xhigh>",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        ["off", "low", "medium", "high", "xhigh"]
+          .filter((e) => e.startsWith(prefix.toLowerCase()))
+          .map((e) => ({ value: e, label: e })),
+    },
+    {
+      name: "mode",
+      description: "Set execution mode",
+      argumentHint: "<plan|accept-edits|auto>",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        ["plan", "accept-edits", "auto"]
+          .filter((m) => m.startsWith(prefix.toLowerCase()))
+          .map((m) => ({ value: m, label: m })),
+    },
+    {
+      name: "repo",
+      description: "Open repo picker (switch, import, remove)",
+    },
+    {
+      name: "open",
+      description: "Switch to or import a git repository",
+      argumentHint: "<alias-or-path>",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        state.repos
+          .filter((r) => `${r.name} ${r.path}`.toLowerCase().includes(prefix.toLowerCase()))
+          .map((r) => ({ value: r.name, label: r.name, description: r.path })),
+    },
+    {
+      name: "import",
+      description: "Import any git repository path",
+      argumentHint: "<path> [alias]",
+    },
+    {
+      name: "worktree",
+      description: "Create or close isolated git worktree session",
+      argumentHint: "new <name> | close",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        [
+          { value: "new ", label: "new", description: "Create isolated worktree session" },
+          { value: "close", label: "close", description: "Close current worktree session" },
+        ].filter((c) => c.label.startsWith(prefix.toLowerCase())),
+    },
+    {
+      name: "review",
+      description: "Review file-by-file diff and send feedback",
+    },
+    {
+      name: "diff",
+      description: "Alias for /review",
+    },
+    {
+      name: "ship",
+      description: "Commit, push, or open PR from current session",
+      argumentHint: "[commit|push|pr] [msg]",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        [
+          { value: "commit ", label: "commit", description: "Stage and commit changes" },
+          { value: "push", label: "push", description: "Push current branch to origin" },
+          { value: "pr ", label: "pr", description: "Push and open GitHub PR" },
+        ].filter((c) => c.label.startsWith(prefix.toLowerCase())),
+    },
+    {
+      name: "approvals",
+      description: "Review pending tool approval gates",
+    },
+    {
+      name: "new",
+      description: "Clear active session history and start fresh",
+    },
+    {
+      name: "compact",
+      description: "Compact active session context",
+    },
+    {
+      name: "voice",
+      description: "Toggle TTS mute or pick provider",
+      argumentHint: "<auto|piper|kokoro|mute|unmute>",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        ["auto", "piper", "kokoro", "mute", "unmute"]
+          .filter((v) => v.startsWith(prefix.toLowerCase()))
+          .map((v) => ({ value: v, label: v })),
+    },
+    {
+      name: "theme",
+      description: "Toggle Obsidian Dark / Porcelain Light",
+      argumentHint: "<obsidian|porcelain>",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        ["obsidian", "porcelain"]
+          .filter((t) => t.startsWith(prefix.toLowerCase()))
+          .map((t) => ({ value: t, label: t })),
+    },
+    {
+      name: "help",
+      description: "Show commands and keyboard shortcuts",
+    },
+    {
+      name: "quit",
+      description: "Exit Keel ADE (stops embedded daemon)",
+    },
+  ];
+
+  const refreshAutocomplete = (): void => {
+    const cwd = activeCwd();
+    if (cwd === lastAutocompleteCwd) return;
+    lastAutocompleteCwd = cwd;
+    editor.setAutocompleteProvider(new CombinedAutocompleteProvider(buildSlashCommands(), cwd));
+  };
+
+  const openPairQr = async (): Promise<void> => {
+    try {
+      const httpUrl = opts.url.replace(/^ws/, "http").replace(/\/ws$/, "/api/pair");
+      const resp = await fetch(httpUrl, {
+        headers: { authorization: `Bearer ${opts.token}` },
+      });
+      const data = (await resp.json()) as { ok: boolean; pair?: PairInfo };
+      if (!data.ok || !data.pair) {
+        addError("Could not fetch pairing info from daemon.");
+        return;
+      }
+      const pairUrl =
+        data.pair.urls[0] ?? `http://${data.pair.host}:${data.pair.port}/?pair=${data.pair.token}`;
+      const qrRaw = await qrcode.toString(pairUrl, {
+        type: "terminal",
+        small: true,
+        errorCorrectionLevel: "L",
+      });
+      const qrLines = qrRaw.trimEnd().split("\n");
+      const rows = process.stdout.rows || Number(process.env.LINES) || 24;
+      if (rows < 28) {
+        transcript.addChild(new Text(qrLines.join("\n"), 1, 0));
+        transcript.addChild(
+          new Text(
+            `${theme.bold(theme.primary("◆ Pair Android"))}  ${theme.muted(pairUrl)}  ${theme.cyan(`fp=${data.pair.fingerprint}`)}`,
+            1,
+            0,
+          ),
+        );
+        transcript.addChild(new Spacer(1));
+        tui.requestRender();
+        return;
+      }
+      openOverlay(
+        new QrPairOverlay(data.pair, qrLines, theme, closeOverlay, () => {
+          closeOverlay();
+          void openPairQr();
+        }),
+      );
+    } catch (err) {
+      addError(`Pair failed: ${(err as Error).message}`);
+    }
+  };
+
+  const openSwitchPicker = (): void => {
+    const items: SelectItem[] = [
+      ...state.sessions.map((s) => ({
+        value: s.id,
+        label: `${s.id === state.activeSessionId ? "● " : "  "}${s.title}`,
+        description: `${s.agentKind} · ${s.modelId}${s.worktreeBranch ? ` · ${s.worktreeBranch}` : ""}`,
+      })),
+      {
+        value: "__new__",
+        label: "+ New agent session…",
+        description: "Launch agy/pi in active repo or worktree",
+      },
+    ];
+    openOverlay(
+      new PickerOverlay(
+        "Switch Session / Agent",
+        items,
+        theme,
+        (it) => {
+          closeOverlay();
+          if (it.value === "__new__") {
+            openAgentPicker();
+          } else {
+            send({ type: "session_select", sessionId: it.value });
+          }
+        },
+        closeOverlay,
+      ),
+    );
+  };
+
+  const openModelPicker = (): void => {
+    const sess = activeSession();
+    const items: SelectItem[] = state.models.map((m) => ({
+      value: `${m.provider}::${m.id}`,
+      label: `${m.id === (sess?.modelId ?? state.defaultModel) ? "● " : "  "}${m.id}`,
+      description: `${m.agentKind} · ${m.label}`,
+    }));
+    if (items.length === 0) {
+      addInfo("No models discovered yet.");
+      return;
+    }
+    openOverlay(
+      new PickerOverlay(
+        "Select Model",
+        items,
+        theme,
+        (it) => {
+          closeOverlay();
+          const [provider, modelId] = it.value.split("::");
+          if (provider && modelId) {
+            send({
+              type: "model_set",
+              provider,
+              modelId,
+              sessionId: state.activeSessionId,
+            });
+            state.notice = `model → ${modelId}`;
+            updateChrome();
+            tui.requestRender();
+          }
+        },
+        closeOverlay,
+      ),
+    );
+  };
+
+  const openAgentPicker = (): void => {
+    const items: SelectItem[] = [];
+    for (const a of state.agents) {
+      items.push({
+        value: `repo:${a.kind}`,
+        label: `Open ${a.kind} in active repo`,
+        description: a.available ? a.defaultModel : "CLI not found",
+      });
+      items.push({
+        value: `wt:${a.kind}`,
+        label: `New ${a.kind} worktree session`,
+        description: "Isolated git worktree + branch",
+      });
+      items.push({
+        value: `def:${a.kind}`,
+        label: `Set ${a.kind} as default agent`,
+        description: a.kind === state.defaultAgent ? "current default" : a.label,
+      });
+    }
+    openOverlay(
+      new PickerOverlay(
+        "Agents",
+        items,
+        theme,
+        (it) => {
+          closeOverlay();
+          const [action, kind] = it.value.split(":");
+          if (!kind) return;
+          if (action === "def") {
+            send({ type: "agent_set_default", agentKind: kind });
+          } else if (action === "repo") {
+            send({ type: "session_create", agentKind: kind, useWorktree: false });
+          } else if (action === "wt") {
+            openOverlay(
+              new TextPromptOverlay(
+                `New ${kind} Worktree`,
+                "Branch/worktree name (e.g. fix-auth):",
+                "fix-auth",
+                theme,
+                (name) => {
+                  closeOverlay();
+                  send({
+                    type: "session_create",
+                    agentKind: kind,
+                    title: name || undefined,
+                    worktreeName: name || undefined,
+                    useWorktree: true,
+                  });
+                },
+                closeOverlay,
+              ),
+            );
+          }
+        },
+        closeOverlay,
+      ),
+    );
+  };
+
+  const openRepoPicker = (): void => {
+    const items: SelectItem[] = [
+      ...state.repos.map((r) => ({
+        value: `open:${r.id}`,
+        label: `${r.active ? "● " : "  "}${r.name}${r.branch ? ` (${r.branch})` : ""}`,
+        description: r.path,
+      })),
+      {
+        value: "__import__",
+        label: "+ Import git repo by path…",
+        description: "Any directory on PC",
+      },
+    ];
+    openOverlay(
+      new PickerOverlay(
+        "Workspace & Repositories",
+        items,
+        theme,
+        (it) => {
+          closeOverlay();
+          if (it.value === "__import__") {
+            openOverlay(
+              new TextPromptOverlay(
+                "Import Git Repository",
+                "Enter repository path (supports ~):",
+                "~/Workspace/my-repo",
+                theme,
+                (repoPath) => {
+                  closeOverlay();
+                  if (repoPath) send({ type: "repo_import", path: repoPath, activate: true });
+                },
+                closeOverlay,
+              ),
+            );
+          } else {
+            send({ type: "repo_open", idOrPath: it.value.slice(5) });
+          }
+        },
+        closeOverlay,
+      ),
+    );
+  };
+
+  const openShipPicker = (): void => {
+    const items: SelectItem[] = [
+      { value: "commit", label: "Commit changes", description: "git add -A && git commit" },
+      { value: "push", label: "Push branch", description: "git push -u origin <branch>" },
+      { value: "pr", label: "Open GitHub PR", description: "Push and run gh pr create" },
+    ];
+    openOverlay(
+      new PickerOverlay(
+        "Ship Changes",
+        items,
+        theme,
+        (it) => {
+          closeOverlay();
+          if (it.value === "commit") {
+            openOverlay(
+              new TextPromptOverlay(
+                "Commit Message",
+                "Enter commit message:",
+                "feat: describe changes",
+                theme,
+                (msg) => {
+                  closeOverlay();
+                  send({ type: "worktree_ship", action: "commit", message: msg || undefined });
+                },
+                closeOverlay,
+              ),
+            );
+          } else if (it.value === "push") {
+            send({ type: "worktree_ship", action: "push" });
+          } else if (it.value === "pr") {
+            openOverlay(
+              new TextPromptOverlay(
+                "Create Pull Request",
+                "PR title:",
+                "feat: describe changes",
+                theme,
+                (title) => {
+                  closeOverlay();
+                  send({ type: "worktree_ship", action: "pr", title: title || undefined });
+                },
+                closeOverlay,
+              ),
+            );
+          }
+        },
+        closeOverlay,
+      ),
+    );
+  };
+
+  const openVoicePicker = (): void => {
+    const items: SelectItem[] = [
+      {
+        value: state.ttsMuted ? "unmute" : "mute",
+        label: state.ttsMuted ? "Unmute spoken replies" : "Mute spoken replies",
+        description: `Currently ${state.ttsMuted ? "muted" : "active"}`,
+      },
+      { value: "auto", label: "TTS: auto", description: "Piper -> Kokoro -> OS voice" },
+      { value: "piper", label: "TTS: piper", description: "Fast CPU default (22.05 kHz)" },
+      { value: "kokoro", label: "TTS: kokoro", description: "Kokoro-82M (24 kHz)" },
+    ];
+    openOverlay(
+      new PickerOverlay(
+        "Local Voice Settings",
+        items,
+        theme,
+        (it) => {
+          closeOverlay();
+          if (it.value === "mute") send({ type: "voice_config", muted: true });
+          else if (it.value === "unmute") send({ type: "voice_config", muted: false });
+          else send({ type: "voice_config", ttsProvider: it.value });
+        },
+        closeOverlay,
+      ),
+    );
+  };
+
+  const openApprovalsPicker = (): void => {
+    const pending = [...state.approvals.values()].filter((a) => a.status === "pending");
+    if (pending.length === 0) {
+      addInfo("No pending approvals.");
+      return;
+    }
+    const items: SelectItem[] = [];
+    for (const a of pending) {
+      items.push({
+        value: `approve:${a.id}`,
+        label: `Approve: ${a.toolName}`,
+        description: a.actionSummary,
+      });
+      items.push({
+        value: `deny:${a.id}`,
+        label: `Deny: ${a.toolName}`,
+        description: a.actionSummary,
+      });
+    }
+    openOverlay(
+      new PickerOverlay(
+        "Pending Approvals",
+        items,
+        theme,
+        (it) => {
+          closeOverlay();
+          const [action, id] = it.value.split(":");
+          if (!id) return;
+          send({
+            type: "approval_decide",
+            approvalId: id,
+            decision: action === "approve" ? "approved" : "denied",
+          });
+        },
+        closeOverlay,
+      ),
+    );
+  };
+
+  const cleanupAndExit = async (code = 0): Promise<void> => {
+    if (exiting) return;
+    exiting = true;
+    closed = true;
+    activeLoader?.stop();
+    ws?.close();
+    tui.stop();
+    if (opts.onClose) {
+      try {
+        await opts.onClose();
+      } catch {
+        // Ignore shutdown errors so terminal exits cleanly.
+      }
+    }
+    process.exit(code);
+  };
+
+  const handleSlashCommand = async (rawLine: string): Promise<void> => {
+    const [cmdToken, ...rest] = rawLine.trim().split(/\s+/);
+    const cmd = (cmdToken ?? "").toLowerCase();
+    const argStr = rest.join(" ").trim();
+
+    switch (cmd) {
+      case "/quit":
+      case "/exit":
+        await cleanupAndExit(0);
+        return;
+      case "/help":
+        openOverlay(new HelpOverlay(theme, closeOverlay));
+        return;
+      case "/pair":
+        await openPairQr();
+        return;
+      case "/switch":
+        if (argStr) send({ type: "session_select", sessionId: argStr });
+        else openSwitchPicker();
+        return;
+      case "/model":
+        if (argStr) {
+          const hit = state.models.find(
+            (m) => m.id === argStr || m.id.toLowerCase().includes(argStr.toLowerCase()),
+          );
+          send({
+            type: "model_set",
+            provider: hit?.provider ?? activeSession()?.agentKind ?? state.defaultAgent,
+            modelId: hit?.id ?? argStr,
+            sessionId: state.activeSessionId,
+          });
+        } else {
+          openModelPicker();
+        }
+        return;
+      case "/agent":
+        if (argStr === "agy" || argStr === "pi") {
+          send({ type: "session_create", agentKind: argStr, useWorktree: false });
+        } else {
+          openAgentPicker();
+        }
+        return;
+      case "/effort":
+        if (["off", "low", "medium", "high", "xhigh"].includes(argStr)) {
+          send({
+            type: "model_set",
+            provider: activeSession()?.agentKind ?? state.defaultAgent,
+            modelId: activeSession()?.modelId ?? state.defaultModel,
+            thinkingLevel: argStr,
+            sessionId: state.activeSessionId,
+          });
+        } else {
+          addInfo("Usage: /effort <off|low|medium|high|xhigh>");
+        }
+        return;
+      case "/mode":
+        if (["plan", "accept-edits", "auto"].includes(argStr)) {
+          send({
+            type: "model_set",
+            provider: activeSession()?.agentKind ?? state.defaultAgent,
+            modelId: activeSession()?.modelId ?? state.defaultModel,
+            mode: argStr as ExecutionMode,
+            sessionId: state.activeSessionId,
+          });
+        } else {
+          addInfo("Usage: /mode <plan|accept-edits|auto>");
+        }
+        return;
+      case "/repo":
+      case "/repos":
+        if (rest[0] === "remove" && rest[1]) {
+          send({ type: "repo_remove", id: rest[1] });
+        } else {
+          openRepoPicker();
+        }
+        return;
+      case "/open":
+        if (argStr) send({ type: "repo_open", idOrPath: argStr });
+        else openRepoPicker();
+        return;
+      case "/import":
+        if (!rest[0]) {
+          openOverlay(
+            new TextPromptOverlay(
+              "Import Git Repository",
+              "Enter repository path:",
+              "~/Workspace/my-repo",
+              theme,
+              (p) => {
+                closeOverlay();
+                if (p) send({ type: "repo_import", path: p, activate: true });
+              },
+              closeOverlay,
+            ),
+          );
+        } else {
+          send({
+            type: "repo_import",
+            path: rest[0],
+            ...(rest[1] ? { alias: rest[1] } : {}),
+            activate: true,
+          });
+        }
+        return;
+      case "/worktree":
+        if (rest[0] === "close") {
+          send({
+            type: "session_close",
+            sessionId: state.activeSessionId,
+            removeWorktree: true,
+          });
+        } else if (rest[0] === "new") {
+          const name = rest[1] || undefined;
+          send({
+            type: "session_create",
+            agentKind: state.defaultAgent,
+            title: name,
+            worktreeName: name,
+            useWorktree: true,
+          });
+        } else {
+          openAgentPicker();
+        }
+        return;
+      case "/review":
+      case "/diff":
+        send({ type: "worktree_diff", sessionId: state.activeSessionId });
+        return;
+      case "/ship":
+        if (rest[0] === "commit") {
+          send({
+            type: "worktree_ship",
+            action: "commit",
+            message: rest.slice(1).join(" ") || undefined,
+          });
+        } else if (rest[0] === "push") {
+          send({ type: "worktree_ship", action: "push" });
+        } else if (rest[0] === "pr") {
+          send({
+            type: "worktree_ship",
+            action: "pr",
+            title: rest.slice(1).join(" ") || undefined,
+          });
+        } else {
+          openShipPicker();
+        }
+        return;
+      case "/approvals":
+        openApprovalsPicker();
+        return;
+      case "/new":
+        send({ type: "session_reset", sessionId: state.activeSessionId });
+        return;
+      case "/compact":
+        send({ type: "session_compact", sessionId: state.activeSessionId });
+        return;
+      case "/voice":
+        if (argStr === "mute") send({ type: "voice_config", muted: true });
+        else if (argStr === "unmute") send({ type: "voice_config", muted: false });
+        else if (argStr === "auto" || argStr === "piper" || argStr === "kokoro") {
+          send({ type: "voice_config", ttsProvider: argStr });
+        } else {
+          openVoicePicker();
+        }
+        return;
+      case "/theme": {
+        const nextName =
+          argStr === "obsidian" || argStr === "porcelain"
+            ? argStr
+            : theme.name === "obsidian"
+              ? "porcelain"
+              : "obsidian";
+        theme = UI_THEMES[nextName];
+        editor.borderColor = theme.border;
+        state.notice = `theme → ${nextName}`;
+        updateChrome();
+        tui.requestRender();
+        return;
+      }
+      default:
+        addError(`Unknown command: ${cmd}. Type /help for commands.`);
+    }
+  };
+
+  editor.onSubmit = (rawText) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    editor.addToHistory(trimmed);
+    editor.setText("");
+    if (trimmed.startsWith("/")) {
+      void handleSlashCommand(trimmed);
+      return;
+    }
+    send({
+      type: "chat",
+      text: trimmed,
+      source: "text",
+      sessionId: state.activeSessionId,
+    });
+  };
+
+  tui.addInputListener((data) => {
+    if (matchesKey(data, "ctrl+c")) {
+      const busy =
+        state.agentState === "thinking" ||
+        state.agentState === "working" ||
+        state.agentState === "dispatching";
+      if (busy) {
+        send({ type: "abort", sessionId: state.activeSessionId });
+        return { consume: true };
+      }
+      void cleanupAndExit(0);
+      return { consume: true };
+    }
+    if (activeOverlay) return undefined;
+    if (matchesKey(data, "ctrl+p")) {
+      openModelPicker();
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+k") || matchesKey(data, "ctrl+l")) {
+      openSwitchPicker();
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+q")) {
+      void openPairQr();
+      return { consume: true };
+    }
+    if (matchesKey(data, "escape")) {
+      const busy =
+        state.agentState === "thinking" ||
+        state.agentState === "working" ||
+        state.agentState === "dispatching";
+      if (busy) {
+        send({ type: "abort", sessionId: state.activeSessionId });
+        return { consume: true };
+      }
+    }
+    const pending = [...state.approvals.values()].filter((a) => a.status === "pending");
+    if (pending.length > 0 && editor.getText() === "") {
+      if (matchesKey(data, "ctrl+y")) {
+        send({ type: "approval_decide", approvalId: pending[0]!.id, decision: "approved" });
+        return { consume: true };
+      }
+      if (matchesKey(data, "ctrl+n")) {
+        send({ type: "approval_decide", approvalId: pending[0]!.id, decision: "denied" });
+        return { consume: true };
+      }
+    }
+    return undefined;
+  });
+
+  opts.registerNotice?.((msg: string) => {
+    state.notice = msg;
+    updateChrome();
+    tui.requestRender();
+  });
+
+  const applySnapshot = (snap: StateSnapshot): void => {
+    state.agentState = snap.agentState;
+    state.statusText = snap.statusText;
+    if (snap.workspaceDir !== undefined) state.workspaceDir = snap.workspaceDir;
+    if (snap.repos !== undefined) state.repos = [...snap.repos];
+    if (snap.voiceReady !== undefined) state.voiceReady = snap.voiceReady;
+    if (snap.ttsMuted !== undefined) state.ttsMuted = snap.ttsMuted;
+    if (snap.ttsProvider !== undefined) state.ttsProvider = snap.ttsProvider;
+    if (snap.activeSessionId !== undefined) state.activeSessionId = snap.activeSessionId;
+    if (snap.sessions !== undefined) state.sessions = [...snap.sessions];
+    if (snap.models !== undefined) state.models = [...snap.models];
+    if (snap.agents !== undefined) state.agents = [...snap.agents];
+    if (snap.defaultAgent !== undefined) state.defaultAgent = snap.defaultAgent;
+    if (snap.defaultModel !== undefined) state.defaultModel = snap.defaultModel;
+    if (snap.defaultThinkingLevel !== undefined) {
+      state.defaultThinkingLevel = snap.defaultThinkingLevel;
+    }
+    if (snap.defaultMode !== undefined) state.defaultMode = snap.defaultMode;
+    state.approvals.clear();
+    for (const a of snap.approvals) state.approvals.set(a.id, a);
+    refreshAutocomplete();
+    renderSnapshotTranscript(snap);
+    updateChrome();
+  };
+
+  const connect = (): void => {
+    if (closed) return;
+    const socket = new WebSocket(opts.url);
+    ws = socket;
+    socket.on("open", () => {
+      send({ type: "hello", token: opts.token, client: "cli" });
+    });
+    socket.on("message", (data) => {
+      let ev: ServerProjectionEvent;
+      try {
+        ev = JSON.parse(data.toString("utf8")) as ServerProjectionEvent;
+      } catch {
+        return;
+      }
+      switch (ev.type) {
+        case "hello_ok":
+          state.connected = true;
+          state.machine = ev.machine;
+          state.voiceReady = ev.voiceReady;
+          applySnapshot(ev.snapshot);
+          break;
+        case "hello_fail":
+          state.connected = false;
+          addError(`Auth failed: ${ev.error}`);
+          break;
+        case "state_snapshot":
+          applySnapshot(ev.snapshot);
+          break;
+        case "agent_status":
+          state.agentState = ev.state;
+          state.statusText = ev.statusText;
+          updateChrome();
+          tui.requestRender();
+          break;
+        case "chat_delta": {
+          if (ev.sessionId && ev.sessionId !== state.activeSessionId) break;
+          if (!streamingMarkdown || streamingMsgId !== ev.id) {
+            streamingMsgId = ev.id;
+            streamingBuffer = ev.delta;
+            streamingMarkdown = new Markdown(streamingBuffer, 1, 0, theme.markdown);
+            transcript.addChild(streamingMarkdown);
+          } else {
+            streamingBuffer += ev.delta;
+            streamingMarkdown.setText(streamingBuffer);
+          }
+          tui.requestRender();
+          break;
+        }
+        case "chat_final": {
+          const entry = ev.entry;
+          if (entry.sessionId && entry.sessionId !== state.activeSessionId) break;
+          if (entry.role === "user") {
+            addUserBubble(entry.text, entry.source);
+          } else if (entry.role === "assistant") {
+            if (streamingMarkdown && streamingMsgId === entry.id) {
+              streamingMarkdown.setText(entry.text);
+              transcript.addChild(new Spacer(1));
+              clearStreaming();
+            } else {
+              clearStreaming();
+              addAssistantBlock(entry.text, entry.agentId);
+            }
+          } else {
+            addInfo(entry.text);
+          }
+          tui.requestRender();
+          break;
+        }
+        case "approval_upsert":
+          if (ev.approval.status === "pending") state.approvals.set(ev.approval.id, ev.approval);
+          else state.approvals.delete(ev.approval.id);
+          updateChrome();
+          tui.requestRender();
+          break;
+        case "diff_result": {
+          const files: DiffFileEntry[] = ev.files;
+          openOverlay(
+            new ReviewOverlay(
+              ev.summary,
+              files,
+              theme,
+              (filePath, comment) => {
+                closeOverlay();
+                send({
+                  type: "worktree_feedback",
+                  sessionId: ev.sessionId,
+                  filePath,
+                  comment,
+                });
+              },
+              closeOverlay,
+            ),
+            "92%",
+          );
+          break;
+        }
+        case "ship_result": {
+          const icon = ev.ok ? theme.emerald("●") : theme.danger("✕");
+          const suffix = ev.url ? `  ${theme.cyan(ev.url)}` : "";
+          transcript.addChild(new Text(`${icon} ship (${ev.action}): ${ev.output}${suffix}`, 1, 0));
+          transcript.addChild(new Spacer(1));
+          tui.requestRender();
+          break;
+        }
+        case "notification":
+          state.notice = `${ev.title}: ${ev.body}`;
+          updateChrome();
+          tui.requestRender();
+          break;
+        case "error":
+          addError(`[${ev.code}] ${ev.message}`);
+          break;
+        default:
+          break;
+      }
+    });
+    socket.on("close", () => {
+      state.connected = false;
+      state.statusText = "reconnecting…";
+      updateChrome();
+      tui.requestRender();
+      if (!closed) {
+        setTimeout(connect, 1000).unref?.();
+      }
+    });
+    socket.on("error", () => {
+      state.connected = false;
+      updateChrome();
+      tui.requestRender();
+    });
+  };
+
+  process.on("SIGINT", () => {
+    void cleanupAndExit(0);
+  });
+  process.on("SIGTERM", () => {
+    void cleanupAndExit(0);
+  });
+
+  refreshAutocomplete();
+  updateChrome();
+  tui.start();
+  connect();
+}

@@ -37,6 +37,7 @@ interface ActiveRun {
   opts: AgentSpawnOptions;
   proc?: ChildProcessWithoutNullStreams;
   conversationId?: string;
+  modeOverride?: "plan" | "accept-edits" | "auto";
 }
 
 export class AgyAgentAdapter implements AgentAdapter {
@@ -113,13 +114,23 @@ export class AgyAgentAdapter implements AgentAdapter {
     run.handle.status = "stopped";
   }
 
+  setModel(handleId: string, modelId: string): void {
+    const run = this.runs.get(handleId);
+    if (run) run.opts.model = modelId;
+  }
+
+  setMode(handleId: string, mode: "plan" | "accept-edits" | "auto"): void {
+    const run = this.runs.get(handleId);
+    if (run) run.modeOverride = mode;
+  }
+
   async inspect(handleId: string): Promise<AgentHandle | undefined> {
     const run = this.runs.get(handleId);
     return run ? { ...run.handle } : undefined;
   }
 
   private startTurn(run: ActiveRun, prompt: string): void {
-    const mode = run.opts.mode === "plan" ? "plan" : "accept-edits";
+    const mode = run.modeOverride ?? (run.opts.mode === "plan" ? "plan" : "accept-edits");
     const args: string[] = [
       "--output-format",
       "stream-json",

@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
-import type { PairInfo } from "@keel/protocol";
+import type { ExecutionMode, PairInfo, ThinkingEffort } from "@keel/protocol";
 
 export function keelDir(): string {
   return process.env.KEEL_DIR?.trim() || join(homedir(), ".keel");
@@ -12,6 +12,12 @@ export interface KeelHostConfig {
   token: string;
   machine: string;
   defaultProfile: string;
+  defaultAgent?: string;
+  defaultModel?: string;
+  defaultThinkingLevel?: ThinkingEffort;
+  defaultMode?: ExecutionMode;
+  ttsProvider?: string;
+  ttsMuted?: boolean;
 }
 
 export function loadOrCreateHostConfig(dir = keelDir()): KeelHostConfig {
@@ -24,9 +30,21 @@ export function loadOrCreateHostConfig(dir = keelDir()): KeelHostConfig {
     token: randomBytes(32).toString("hex"),
     machine: hostname(),
     defaultProfile: "personal-ade",
+    defaultAgent: "agy",
+    defaultModel: "gemini-helium-low",
+    defaultThinkingLevel: "off",
+    defaultMode: "accept-edits",
+    ttsProvider: "auto",
+    ttsMuted: false,
   };
-  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
+  saveHostConfig(cfg, dir);
   return cfg;
+}
+
+export function saveHostConfig(cfg: KeelHostConfig, dir = keelDir()): void {
+  mkdirSync(dir, { recursive: true });
+  const cfgPath = join(dir, "config.json");
+  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
 }
 
 export function tokensMatch(a: string | undefined, b: string): boolean {

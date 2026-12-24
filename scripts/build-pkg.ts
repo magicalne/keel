@@ -85,6 +85,7 @@ const dependencies: Record<string, string> = {
     "@earendil-works/pi-schema",
     "packages/runtime-pi-durable/package.json",
   ),
+  "@earendil-works/pi-tui": requireDep(cliPkg, "@earendil-works/pi-tui", "apps/cli/package.json"),
   qrcode: requireDep(cliPkg, "qrcode", "apps/cli/package.json"),
   ws: requireDep(cliPkg, "ws", "apps/cli/package.json"),
 };
@@ -130,6 +131,8 @@ const bundles: Array<{ entry: string; out: string; externals: string[] }> = [
       "@earendil-works/pi-durable/*",
       "@earendil-works/pi-schema",
       "@earendil-works/pi-schema/*",
+      "@earendil-works/pi-tui",
+      "@earendil-works/pi-tui/*",
       "qrcode",
       "ws",
     ],

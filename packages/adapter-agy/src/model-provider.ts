@@ -18,12 +18,27 @@ import {
 } from "@earendil-works/pi-ai";
 import { resolveAgyBinary } from "./adapter.ts";
 
+export const DEFAULT_AGY_MODELS: Array<{ id: string; label: string }> = [
+  { id: "gemini-helium-low", label: "Gemini Helium (Low)" },
+  { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
+  { id: "gemini-helium-high", label: "Gemini Helium (High)" },
+  { id: "gemini-4-neon-low", label: "Gemini Neon (Low)" },
+  { id: "gemini-4-neon-medium", label: "Gemini Neon (Medium)" },
+  { id: "gemini-4-neon-high", label: "Gemini Neon (High)" },
+  { id: "gemini-4-carbon-low", label: "Gemini Carbon (Low)" },
+  { id: "gemini-4-carbon-medium", label: "Gemini Carbon (Medium)" },
+  { id: "gemini-4-carbon-high", label: "Gemini Carbon (High)" },
+  { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
+  { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
+];
+
 export interface AgyModelProviderOptions {
   binary?: string;
   providerId?: string;
   modelId?: string;
   cwd?: string;
   noServer?: boolean;
+  extraModels?: Array<{ id: string; label: string }>;
 }
 
 function emptyUsage(input = 0, output = 0, total = 0): Usage {
@@ -71,9 +86,9 @@ export function createAgyHeliumProvider(opts: AgyModelProviderOptions = {}): {
   const modelId = opts.modelId ?? "gemini-helium-low";
   const noServer = opts.noServer ?? true;
 
-  const modelDef: Model<"agy-cli"> = {
-    id: modelId,
-    name: `Agy ${modelId}`,
+  const makeModelDef = (id: string, name: string): Model<"agy-cli"> => ({
+    id,
+    name,
     api: "agy-cli",
     provider: providerId,
     baseUrl: "local://agy",
@@ -82,12 +97,26 @@ export function createAgyHeliumProvider(opts: AgyModelProviderOptions = {}): {
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 1_000_000,
     maxTokens: 65_536,
-  };
+  });
+
+  const modelMap = new Map<string, Model<"agy-cli">>();
+  modelMap.set(modelId, makeModelDef(modelId, `Agy ${modelId}`));
+  for (const m of DEFAULT_AGY_MODELS) {
+    if (!modelMap.has(m.id)) modelMap.set(m.id, makeModelDef(m.id, m.label));
+  }
+  for (const m of opts.extraModels ?? []) {
+    if (!modelMap.has(m.id)) modelMap.set(m.id, makeModelDef(m.id, m.label));
+  }
+  const modelsList = [...modelMap.values()];
 
   const runStream = (model: Model<string>, context: any, streamOpts?: any) => {
     const stream = createAssistantMessageEventStream();
     const prompt = serializePrompt(context?.messages ?? [], context?.systemPrompt);
     const args = ["--output-format", "stream-json", "--model", model.id, "--mode", "plan"];
+    const effort = typeof streamOpts?.reasoning === "string" ? streamOpts.reasoning : undefined;
+    if (effort && effort !== "off") {
+      args.push("--effort", effort);
+    }
     if (noServer) args.push("--no-server");
     args.push(`--print=${prompt}`);
 
@@ -232,7 +261,7 @@ export function createAgyHeliumProvider(opts: AgyModelProviderOptions = {}): {
       check: async () => ({ configured: true, source: "local-cli" }),
       resolve: async () => ({ headers: {}, source: "local-cli" }),
     } as any,
-    models: [modelDef],
+    models: modelsList,
     api: {
       stream: runStream as any,
       streamSimple: runStream as any,

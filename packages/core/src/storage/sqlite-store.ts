@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS chat_entries (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
   profile_id TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT 'meta',
   role TEXT NOT NULL,
   text TEXT NOT NULL,
   source TEXT NOT NULL,
@@ -207,6 +208,19 @@ export class SqliteStore {
     this.db.exec("PRAGMA synchronous = NORMAL;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
     this.db.exec(SCHEMA_SQL);
+    this.ensureChatSessionColumn();
+  }
+
+  private ensureChatSessionColumn(): void {
+    const cols = this.db.prepare("PRAGMA table_info(chat_entries)").all() as Array<{
+      name?: string;
+    }>;
+    if (!cols.some((c) => c.name === "session_id")) {
+      this.db.exec("ALTER TABLE chat_entries ADD COLUMN session_id TEXT NOT NULL DEFAULT 'meta';");
+    }
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_chat_profile_session_ts ON chat_entries(profile_id, session_id, ts);",
+    );
   }
 
   close(): void {
@@ -682,9 +696,10 @@ export class SqliteStore {
     this.db
       .prepare(
         `INSERT INTO chat_entries
-         (id, profile_id, role, text, source, ts, agent_id, agent_color, task_ids_json, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (id, profile_id, session_id, role, text, source, ts, agent_id, agent_color, task_ids_json, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           session_id = excluded.session_id,
            text = excluded.text,
            status = excluded.status,
            task_ids_json = excluded.task_ids_json`,
@@ -692,6 +707,7 @@ export class SqliteStore {
       .run(
         entry.id,
         profileId,
+        entry.sessionId ?? "meta",
         entry.role,
         entry.text,
         entry.source,
@@ -703,29 +719,39 @@ export class SqliteStore {
       );
   }
 
+  clearChatEntries(profileId: string, sessionId: string): void {
+    this.db
+      .prepare("DELETE FROM chat_entries WHERE profile_id = ? AND session_id = ?")
+      .run(profileId, sessionId);
+  }
+
   listChatEntries(
     profileId: string,
-    opts?: { before?: number; limit?: number },
+    opts?: { sessionId?: string; before?: number; limit?: number },
   ): { entries: ChatEntry[]; hasMore: boolean } {
     const limit = Math.max(1, Math.min(opts?.limit ?? 50, 200));
-    const rows =
-      opts?.before !== undefined
-        ? (this.db
-            .prepare(
-              "SELECT * FROM chat_entries WHERE profile_id = ? AND ts < ? ORDER BY ts DESC, seq DESC LIMIT ?",
-            )
-            .all(profileId, opts.before, limit + 1) as Record<string, any>[])
-        : (this.db
-            .prepare(
-              "SELECT * FROM chat_entries WHERE profile_id = ? ORDER BY ts DESC, seq DESC LIMIT ?",
-            )
-            .all(profileId, limit + 1) as Record<string, any>[]);
+    const clauses = ["profile_id = ?"];
+    const params: Array<string | number> = [profileId];
+    if (opts?.sessionId !== undefined) {
+      clauses.push("session_id = ?");
+      params.push(opts.sessionId);
+    }
+    if (opts?.before !== undefined) {
+      clauses.push("ts < ?");
+      params.push(opts.before);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM chat_entries WHERE ${clauses.join(" AND ")} ORDER BY ts DESC, seq DESC LIMIT ?`,
+      )
+      .all(...params, limit + 1) as Record<string, any>[];
     const hasMore = rows.length > limit;
     const sliced = rows.slice(0, limit).reverse();
     return {
       hasMore,
       entries: sliced.map((r) => ({
         id: String(r.id),
+        sessionId: String(r.session_id ?? "meta"),
         role: String(r.role) as ChatEntry["role"],
         text: String(r.text),
         source: String(r.source) as MessageSource,

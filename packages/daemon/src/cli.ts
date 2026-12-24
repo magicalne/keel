@@ -21,6 +21,8 @@ import {
 } from "@keel/workspace-worktree";
 import { keelDir, loadOrCreateHostConfig } from "./config.ts";
 import { KeelDaemon } from "./daemon.ts";
+import { discoverAgentsAndModels } from "./model-catalog.ts";
+import { SessionManager } from "./session-manager.ts";
 
 export interface StartPersonalDaemonOptions {
   host?: string;
@@ -186,6 +188,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
   keelRef.current = keel;
 
   const activeHandles = new Map<string, { adapter: AgentAdapter; handleId: string }>();
+  const sessionManagerRef: { current?: SessionManager } = {};
   const builtin = createBuiltinTools({
     keel,
     workspaceDir,
@@ -198,6 +201,16 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
         });
         return;
       }
+      const taskRec = keel.tasks.get(w.taskId);
+      sessionManagerRef.current?.registerWorkerSession({
+        taskId: w.taskId,
+        title: taskRec?.title ?? w.taskId,
+        agentKind: w.adapterKind,
+        cwd: w.cwd,
+        modelId: w.model,
+        worktreeBranch: w.workspaceRef?.branch,
+        worktreePath: w.workspaceRef?.path,
+      });
       const handle = await adapter.spawn({
         taskId: w.taskId,
         rootTaskId: w.rootTaskId,
@@ -322,12 +335,26 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
     }
   }
 
+  const modelCatalog = await discoverAgentsAndModels();
+  const sessionManager = new SessionManager({
+    dataDir: dir,
+    keel,
+    hostConfig: cfg,
+    repoRegistry,
+    workspaceRefs: builtin.workspaceRefs,
+    onChange: () => daemonRef.current?.broadcastSnapshot(),
+  });
+  sessionManagerRef.current = sessionManager;
+
   const daemon = new KeelDaemon({
     keel,
     token: cfg.token,
     machine: cfg.machine,
     workspaceRefs: builtin.workspaceRefs,
     repoRegistry,
+    sessionManager,
+    hostConfig: cfg,
+    modelCatalog,
     dataDir: dir,
     voice: {
       url: () => voiceUrl,
@@ -356,6 +383,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
         }
         voiceLogFd = undefined;
       }
+      await sessionManager.disposeAll();
       for (const h of activeHandles.values()) {
         await h.adapter.terminate(h.handleId);
       }

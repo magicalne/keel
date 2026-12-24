@@ -119,6 +119,45 @@ export function buildGoldenVectors(): GoldenVectors {
     addedAt: 1766500000000,
   };
 
+  const sampleSession = {
+    id: "meta",
+    title: "Meta Coordinator",
+    agentKind: "agy",
+    modelId: "gemini-helium-low",
+    thinkingLevel: "off" as const,
+    mode: "accept-edits" as const,
+    repoId: "repo-keel-1",
+    repoName: "keel",
+    cwd: "/workspace/keel",
+    status: "idle" as const,
+    statusText: "",
+    createdAt: 1766500000000,
+    updatedAt: 1766500005000,
+  };
+
+  const sampleModel = {
+    provider: "agy",
+    id: "gemini-helium-low",
+    label: "Gemini Helium (Low)",
+    agentKind: "agy",
+    thinking: false,
+  };
+
+  const sampleAgent = {
+    kind: "agy",
+    label: "Antigravity CLI (agy)",
+    available: true,
+    defaultModel: "gemini-helium-low",
+  };
+
+  const sampleDiffFile = {
+    path: "src/auth.ts",
+    status: "modified",
+    added: 1,
+    removed: 1,
+    patch: "--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1 +1 @@\n-old\n+new\n",
+  };
+
   const snapshot: StateSnapshot = {
     profileId: "personal-ade",
     agentState: "waiting_approval",
@@ -132,6 +171,16 @@ export function buildGoldenVectors(): GoldenVectors {
     workspaceDir: "/workspace",
     repos: [sampleRepo],
     voiceReady: true,
+    activeSessionId: "meta",
+    sessions: [sampleSession],
+    models: [sampleModel],
+    agents: [sampleAgent],
+    defaultAgent: "agy",
+    defaultModel: "gemini-helium-low",
+    defaultThinkingLevel: "off",
+    defaultMode: "accept-edits",
+    ttsMuted: false,
+    ttsProvider: "auto",
   };
 
   const detail: TaskCardProjection = {
@@ -181,6 +230,36 @@ export function buildGoldenVectors(): GoldenVectors {
     { type: "repo_import", path: "/workspace/keel", alias: "keel", activate: true },
     { type: "repo_open", idOrPath: "keel" },
     { type: "repo_remove", id: "repo-keel-1" },
+    {
+      type: "session_create",
+      agentKind: "agy",
+      repoIdOrPath: "keel",
+      title: "Fix auth",
+      modelId: "gemini-helium-low",
+      useWorktree: true,
+      worktreeName: "fix-auth",
+      prompt: "Investigate refresh expiry",
+    },
+    { type: "session_select", sessionId: "meta" },
+    { type: "session_close", sessionId: "sess-1", removeWorktree: true, removeBranch: false },
+    { type: "session_reset", sessionId: "meta" },
+    { type: "session_compact", sessionId: "meta" },
+    { type: "agent_set_default", agentKind: "pi", modelId: "anthropic/claude-sonnet-5" },
+    { type: "worktree_diff", sessionId: "meta", taskId: "t-impl-1" },
+    {
+      type: "worktree_feedback",
+      sessionId: "meta",
+      taskId: "t-impl-1",
+      filePath: "src/auth.ts",
+      comment: "Add expiry test",
+    },
+    {
+      type: "worktree_ship",
+      action: "commit",
+      sessionId: "meta",
+      message: "fix: tighten refresh TTL",
+    },
+    { type: "voice_config", ttsProvider: "piper", muted: false },
   ];
 
   const serverEvents: ServerProjectionEvent[] = [
@@ -218,6 +297,19 @@ export function buildGoldenVectors(): GoldenVectors {
     },
     { type: "error", code: "BAD_COMMAND", message: "Invalid JSON frame" },
     { type: "history_page", entries: [chatUser], hasMore: false },
+    {
+      type: "diff_result",
+      sessionId: "meta",
+      summary: "1 file changed, +1 -1",
+      files: [sampleDiffFile],
+    },
+    {
+      type: "ship_result",
+      sessionId: "meta",
+      action: "commit",
+      ok: true,
+      output: "Committed fix: tighten refresh TTL",
+    },
   ];
 
   const voiceClientFrames: VoiceClientFrame[] = [

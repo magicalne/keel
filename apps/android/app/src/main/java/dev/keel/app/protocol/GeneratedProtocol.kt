@@ -66,6 +66,7 @@ data class TaskCardProjectionDto(
 @Serializable
 data class ChatEntryDto(
   val id: String,
+  val sessionId: String? = null,
   val role: String,
   val text: String,
   val source: String,
@@ -98,6 +99,53 @@ data class RepoRecordDto(
 )
 
 @Serializable
+data class ModelInfoDto(
+  val provider: String,
+  val id: String,
+  val label: String,
+  val agentKind: String,
+  val thinking: Boolean? = null,
+)
+
+@Serializable
+data class AgentRuntimeInfoDto(
+  val kind: String,
+  val label: String,
+  val available: Boolean,
+  val defaultModel: String,
+)
+
+@Serializable
+data class SessionRecordDto(
+  val id: String,
+  val title: String,
+  val agentKind: String,
+  val modelId: String,
+  val thinkingLevel: String,
+  val mode: String,
+  val repoId: String? = null,
+  val repoName: String? = null,
+  val cwd: String,
+  val worktreeBranch: String? = null,
+  val worktreePath: String? = null,
+  val taskId: String? = null,
+  val status: String,
+  val statusText: String,
+  val contextPercent: Int? = null,
+  val createdAt: Long,
+  val updatedAt: Long,
+)
+
+@Serializable
+data class DiffFileEntryDto(
+  val path: String,
+  val status: String,
+  val added: Int,
+  val removed: Int,
+  val patch: String,
+)
+
+@Serializable
 data class StateSnapshotDto(
   val profileId: String,
   val agentState: String,
@@ -111,6 +159,16 @@ data class StateSnapshotDto(
   val workspaceDir: String? = null,
   val repos: List<RepoRecordDto> = emptyList(),
   val voiceReady: Boolean? = null,
+  val activeSessionId: String? = null,
+  val sessions: List<SessionRecordDto> = emptyList(),
+  val models: List<ModelInfoDto> = emptyList(),
+  val agents: List<AgentRuntimeInfoDto> = emptyList(),
+  val defaultAgent: String? = null,
+  val defaultModel: String? = null,
+  val defaultThinkingLevel: String? = null,
+  val defaultMode: String? = null,
+  val ttsMuted: Boolean? = null,
+  val ttsProvider: String? = null,
 )
 
 @Serializable
@@ -143,11 +201,15 @@ sealed interface ClientCommandDto {
     val text: String,
     val source: String,
     val targetTaskId: String? = null,
+    val sessionId: String? = null,
   ) : ClientCommandDto
 
   @Serializable
   @SerialName("abort")
-  data class Abort(val taskId: String? = null) : ClientCommandDto
+  data class Abort(
+    val taskId: String? = null,
+    val sessionId: String? = null,
+  ) : ClientCommandDto
 
   @Serializable
   @SerialName("task_inspect")
@@ -193,6 +255,8 @@ sealed interface ClientCommandDto {
     val provider: String,
     val modelId: String,
     val thinkingLevel: String? = null,
+    val mode: String? = null,
+    val sessionId: String? = null,
   ) : ClientCommandDto
 
   @Serializable
@@ -217,6 +281,79 @@ sealed interface ClientCommandDto {
   @Serializable
   @SerialName("repo_remove")
   data class RepoRemove(val id: String) : ClientCommandDto
+
+  @Serializable
+  @SerialName("session_create")
+  data class SessionCreate(
+    val agentKind: String,
+    val repoIdOrPath: String? = null,
+    val title: String? = null,
+    val modelId: String? = null,
+    val useWorktree: Boolean? = null,
+    val worktreeName: String? = null,
+    val prompt: String? = null,
+  ) : ClientCommandDto
+
+  @Serializable
+  @SerialName("session_select")
+  data class SessionSelect(val sessionId: String) : ClientCommandDto
+
+  @Serializable
+  @SerialName("session_close")
+  data class SessionClose(
+    val sessionId: String,
+    val removeWorktree: Boolean? = null,
+    val removeBranch: Boolean? = null,
+  ) : ClientCommandDto
+
+  @Serializable
+  @SerialName("session_reset")
+  data class SessionReset(val sessionId: String? = null) : ClientCommandDto
+
+  @Serializable
+  @SerialName("session_compact")
+  data class SessionCompact(val sessionId: String? = null) : ClientCommandDto
+
+  @Serializable
+  @SerialName("agent_set_default")
+  data class AgentSetDefault(
+    val agentKind: String,
+    val modelId: String? = null,
+  ) : ClientCommandDto
+
+  @Serializable
+  @SerialName("worktree_diff")
+  data class WorktreeDiff(
+    val sessionId: String? = null,
+    val taskId: String? = null,
+  ) : ClientCommandDto
+
+  @Serializable
+  @SerialName("worktree_feedback")
+  data class WorktreeFeedback(
+    val sessionId: String? = null,
+    val taskId: String? = null,
+    val filePath: String? = null,
+    val comment: String,
+  ) : ClientCommandDto
+
+  @Serializable
+  @SerialName("worktree_ship")
+  data class WorktreeShip(
+    val action: String,
+    val sessionId: String? = null,
+    val taskId: String? = null,
+    val message: String? = null,
+    val title: String? = null,
+    val body: String? = null,
+  ) : ClientCommandDto
+
+  @Serializable
+  @SerialName("voice_config")
+  data class VoiceConfig(
+    val ttsProvider: String? = null,
+    val muted: Boolean? = null,
+  ) : ClientCommandDto
 }
 
 @Serializable
@@ -246,6 +383,7 @@ sealed interface ServerProjectionEventDto {
     val delta: String,
     val role: String? = null,
     val agentId: String? = null,
+    val sessionId: String? = null,
   ) : ServerProjectionEventDto
 
   @Serializable
@@ -300,6 +438,24 @@ sealed interface ServerProjectionEventDto {
   data class HistoryPage(
     val entries: List<ChatEntryDto>,
     val hasMore: Boolean,
+  ) : ServerProjectionEventDto
+
+  @Serializable
+  @SerialName("diff_result")
+  data class DiffResult(
+    val sessionId: String,
+    val summary: String,
+    val files: List<DiffFileEntryDto>,
+  ) : ServerProjectionEventDto
+
+  @Serializable
+  @SerialName("ship_result")
+  data class ShipResult(
+    val sessionId: String,
+    val action: String,
+    val ok: Boolean,
+    val output: String,
+    val url: String? = null,
   ) : ServerProjectionEventDto
 }
 

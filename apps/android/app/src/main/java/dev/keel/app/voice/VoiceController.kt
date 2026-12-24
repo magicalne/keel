@@ -35,6 +35,7 @@ data class VoiceUiState(
   val committedCaption: String = "",
   val tentativeCaption: String = "",
   val rmsLevel: Float = 0f,
+  val engineLabel: String = "Parakeet + Silero VAD",
   val error: String? = null,
 )
 
@@ -79,7 +80,15 @@ class VoiceController(
           }.getOrNull() ?: return
           when (frame) {
             is VoiceServerFrameDto.VoiceHelloOk -> {
-              _ui.update { it.copy(state = "listening", error = null) }
+              val stt = frame.stt.label ?: "STT"
+              val tts = frame.tts.label ?: "TTS"
+              _ui.update {
+                it.copy(
+                  state = "listening",
+                  engineLabel = "$stt · $tts",
+                  error = null,
+                )
+              }
               startCaptureLoop()
             }
             is VoiceServerFrameDto.VoiceHelloFail -> {
@@ -130,6 +139,21 @@ class VoiceController(
         }
       },
     )
+  }
+
+  fun setMode(connection: SavedConnection, mode: String) {
+    if (_ui.value.mode == mode && _ui.value.active) return
+    start(connection, mode = mode)
+  }
+
+  fun pttStart() {
+    send(VoiceClientFrameDto.PttStart)
+    _ui.update { it.copy(state = "listening") }
+  }
+
+  fun pttEnd() {
+    send(VoiceClientFrameDto.PttEnd)
+    _ui.update { it.copy(state = "thinking") }
   }
 
   fun interrupt() {

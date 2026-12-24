@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -34,6 +36,8 @@ import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.TonalToggleButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,9 +66,14 @@ import dev.keel.app.voice.VoiceUiState
 @Composable
 fun VoiceStageOverlay(
   voice: VoiceUiState,
+  ttsMuted: Boolean,
   lastAssistantReply: String?,
   pendingApprovalSummary: String?,
   onApproveQuick: () -> Unit,
+  onToggleMode: (String) -> Unit,
+  onToggleMute: () -> Unit,
+  onPttStart: () -> Unit,
+  onPttEnd: () -> Unit,
   onInterrupt: () -> Unit,
   onClose: () -> Unit,
 ) {
@@ -127,9 +136,11 @@ fun VoiceStageOverlay(
           color = cs.onBackground,
         )
         Text(
-          text = "PC Local · Parakeet + Silero VAD",
+          text = "PC Local · ${voice.engineLabel}",
           style = MaterialTheme.typography.labelMedium,
           color = cs.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
       }
       FilledTonalIconButton(
@@ -269,11 +280,68 @@ fun VoiceStageOverlay(
       Spacer(Modifier.height(20.dp))
     }
 
+    // Mode switcher (Hands-Free VAD vs Push-to-Talk) + Mute TTS
+    val toggleColors = ToggleButtonDefaults.tonalToggleButtonColors(
+      containerColor = cs.surfaceContainerHigh,
+      contentColor = cs.onSurfaceVariant,
+      checkedContainerColor = cs.primary,
+      checkedContentColor = cs.onPrimary,
+    )
     Row(
-      horizontalArrangement = Arrangement.spacedBy(18.dp),
+      modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      if (voice.state == "speaking") {
+      Row(
+        modifier = Modifier.weight(1f),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+      ) {
+        TonalToggleButton(
+          checked = voice.mode == "vad",
+          onCheckedChange = { if (it) onToggleMode("vad") },
+          shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+          colors = toggleColors,
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Text("Hands-Free", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+        TonalToggleButton(
+          checked = voice.mode == "ptt",
+          onCheckedChange = { if (it) onToggleMode("ptt") },
+          shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+          colors = toggleColors,
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Text("Push-to-Talk", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+      }
+      FilledTonalButton(
+        onClick = onToggleMute,
+        shape = CircleShape,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+      ) {
+        Text(if (ttsMuted) "Muted" else "Audio On", style = MaterialTheme.typography.labelMedium)
+      }
+    }
+
+    Row(
+      horizontalArrangement = Arrangement.spacedBy(14.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      if (voice.mode == "ptt") {
+        FilledTonalButton(
+          onClick = { if (voice.state == "listening") onPttEnd() else onPttStart() },
+          shape = CircleShape,
+          modifier = Modifier.height(54.dp),
+        ) {
+          Text(
+            if (voice.state == "listening") "Send Audio" else "Start Talking",
+            style = MaterialTheme.typography.titleSmallEmphasized,
+          )
+        }
+      } else if (voice.state == "speaking") {
         FilledTonalButton(
           onClick = onInterrupt,
           shape = CircleShape,

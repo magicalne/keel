@@ -1,14 +1,24 @@
 package dev.keel.app.data
 
+import dev.keel.app.protocol.AgentRuntimeInfoDto
 import dev.keel.app.protocol.ApprovalRequestDto
 import dev.keel.app.protocol.BoardEntryDto
 import dev.keel.app.protocol.ChatEntryDto
+import dev.keel.app.protocol.DiffFileEntryDto
 import dev.keel.app.protocol.FeedEventDto
+import dev.keel.app.protocol.ModelInfoDto
 import dev.keel.app.protocol.RepoRecordDto
 import dev.keel.app.protocol.ServerProjectionEventDto
+import dev.keel.app.protocol.SessionRecordDto
 import dev.keel.app.protocol.StateSnapshotDto
 import dev.keel.app.protocol.TaskCardProjectionDto
 import dev.keel.app.protocol.TaskRecordDto
+
+data class DiffResultState(
+  val sessionId: String,
+  val summary: String,
+  val files: List<DiffFileEntryDto>,
+)
 
 enum class LinkStatus {
   DISCONNECTED,
@@ -25,6 +35,18 @@ data class KeelUiState(
   val voiceReady: Boolean = false,
   val workspaceDir: String? = null,
   val repos: List<RepoRecordDto> = emptyList(),
+  val activeSessionId: String = "meta",
+  val sessions: List<SessionRecordDto> = emptyList(),
+  val models: List<ModelInfoDto> = emptyList(),
+  val agents: List<AgentRuntimeInfoDto> = emptyList(),
+  val defaultAgent: String = "agy",
+  val defaultModel: String = "gemini-helium-low",
+  val defaultThinkingLevel: String = "off",
+  val defaultMode: String = "accept-edits",
+  val ttsMuted: Boolean = false,
+  val ttsProvider: String = "auto",
+  val activeDiff: DiffResultState? = null,
+  val lastShipResult: ServerProjectionEventDto.ShipResult? = null,
   val agentState: String = "idle",
   val statusText: String = "",
   val tasks: Map<String, TaskRecordDto> = emptyMap(),
@@ -46,6 +68,9 @@ data class KeelUiState(
 
   val activeRepo: RepoRecordDto?
     get() = repos.firstOrNull { it.active }
+
+  val activeSession: SessionRecordDto?
+    get() = sessions.firstOrNull { it.id == activeSessionId }
 }
 
 /**
@@ -65,6 +90,16 @@ object KeelStateReducer {
       voiceReady = snapshot.voiceReady ?: prev.voiceReady,
       workspaceDir = snapshot.workspaceDir ?: prev.workspaceDir,
       repos = snapshot.repos.distinctBy { it.id },
+      activeSessionId = snapshot.activeSessionId ?: prev.activeSessionId,
+      sessions = if (snapshot.sessions.isNotEmpty()) snapshot.sessions.distinctBy { it.id } else prev.sessions,
+      models = if (snapshot.models.isNotEmpty()) snapshot.models else prev.models,
+      agents = if (snapshot.agents.isNotEmpty()) snapshot.agents else prev.agents,
+      defaultAgent = snapshot.defaultAgent ?: prev.defaultAgent,
+      defaultModel = snapshot.defaultModel ?: prev.defaultModel,
+      defaultThinkingLevel = snapshot.defaultThinkingLevel ?: prev.defaultThinkingLevel,
+      defaultMode = snapshot.defaultMode ?: prev.defaultMode,
+      ttsMuted = snapshot.ttsMuted ?: prev.ttsMuted,
+      ttsProvider = snapshot.ttsProvider ?: prev.ttsProvider,
       tasks = snapshot.tasks.associateBy { it.id },
       boardEntries = snapshot.boardEntries.distinctBy { it.id },
       approvals = snapshot.approvals.filter { it.status == "pending" }.associateBy { it.id },
@@ -98,16 +133,22 @@ object KeelStateReducer {
     )
 
     is ServerProjectionEventDto.ChatDelta -> {
-      val next = prev.streamingDeltas.toMutableMap()
-      next[event.id] = (next[event.id] ?: "") + event.delta
-      prev.copy(streamingDeltas = next)
+      if (event.sessionId != null && event.sessionId != prev.activeSessionId) prev
+      else {
+        val next = prev.streamingDeltas.toMutableMap()
+        next[event.id] = (next[event.id] ?: "") + event.delta
+        prev.copy(streamingDeltas = next)
+      }
     }
 
     is ServerProjectionEventDto.ChatFinal -> {
-      val nextChat = prev.chat.toMutableList()
-      val existingIdx = nextChat.indexOfFirst { it.id == event.entry.id }
-      if (existingIdx >= 0) nextChat[existingIdx] = event.entry else nextChat.add(event.entry)
-      prev.copy(chat = nextChat, streamingDeltas = emptyMap())
+      if (event.entry.sessionId != null && event.entry.sessionId != prev.activeSessionId) prev
+      else {
+        val nextChat = prev.chat.toMutableList()
+        val existingIdx = nextChat.indexOfFirst { it.id == event.entry.id }
+        if (existingIdx >= 0) nextChat[existingIdx] = event.entry else nextChat.add(event.entry)
+        prev.copy(chat = nextChat, streamingDeltas = emptyMap())
+      }
     }
 
     is ServerProjectionEventDto.TaskUpsert -> {
@@ -155,5 +196,18 @@ object KeelStateReducer {
       for (e in prev.chat) merged[e.id] = e
       prev.copy(chat = merged.values.toList())
     }
+
+    is ServerProjectionEventDto.DiffResult -> prev.copy(
+      activeDiff = DiffResultState(
+        sessionId = event.sessionId,
+        summary = event.summary,
+        files = event.files,
+      ),
+    )
+
+    is ServerProjectionEventDto.ShipResult -> prev.copy(
+      lastShipResult = event,
+      lastNotice = "${event.action}: ${event.output}",
+    )
   }
 }

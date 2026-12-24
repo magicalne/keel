@@ -55,6 +55,55 @@ export type VoiceState = "idle" | "listening" | "thinking" | "speaking";
 
 export type VoiceMode = "vad" | "ptt";
 
+export type ExecutionMode = "plan" | "accept-edits" | "auto";
+
+export type ThinkingEffort = "off" | "low" | "medium" | "high" | "xhigh";
+
+export type ShipAction = "commit" | "push" | "pr";
+
+export interface ModelInfo {
+  provider: string;
+  id: string;
+  label: string;
+  agentKind: string;
+  thinking?: boolean;
+}
+
+export interface AgentRuntimeInfo {
+  kind: string;
+  label: string;
+  available: boolean;
+  defaultModel: string;
+}
+
+export interface SessionRecord {
+  id: string;
+  title: string;
+  agentKind: string;
+  modelId: string;
+  thinkingLevel: ThinkingEffort;
+  mode: ExecutionMode;
+  repoId?: string;
+  repoName?: string;
+  cwd: string;
+  worktreeBranch?: string;
+  worktreePath?: string;
+  taskId?: string;
+  status: AgentRunState;
+  statusText: string;
+  contextPercent?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DiffFileEntry {
+  path: string;
+  status: string;
+  added: number;
+  removed: number;
+  patch: string;
+}
+
 export type FeedEventCategory = "webhook" | "collab" | "approval" | "task" | "system";
 
 export interface FeedEvent {
@@ -140,6 +189,7 @@ export interface TaskCardProjection {
 
 export interface ChatEntry {
   id: string;
+  sessionId?: string;
   role: "user" | "assistant" | "system";
   text: string;
   source: MessageSource;
@@ -172,6 +222,16 @@ export interface StateSnapshot {
   workspaceDir?: string;
   repos?: RepoRecord[];
   voiceReady?: boolean;
+  activeSessionId?: string;
+  sessions?: SessionRecord[];
+  models?: ModelInfo[];
+  agents?: AgentRuntimeInfo[];
+  defaultAgent?: string;
+  defaultModel?: string;
+  defaultThinkingLevel?: ThinkingEffort;
+  defaultMode?: ExecutionMode;
+  ttsMuted?: boolean;
+  ttsProvider?: string;
 }
 
 export interface PairInfo {
@@ -194,8 +254,14 @@ export interface VoiceReadyInfo {
 
 export type ClientCommand =
   | { type: "hello"; token: string; client: ClientKind }
-  | { type: "chat"; text: string; source: MessageSource; targetTaskId?: string }
-  | { type: "abort"; taskId?: string }
+  | {
+      type: "chat";
+      text: string;
+      source: MessageSource;
+      targetTaskId?: string;
+      sessionId?: string;
+    }
+  | { type: "abort"; taskId?: string; sessionId?: string }
   | { type: "task_inspect"; taskId: string; lod: LodLevel }
   | { type: "task_cancel"; taskId: string; reason?: string }
   | { type: "agent_message"; rootTaskId: string; toId: string; text: string }
@@ -214,11 +280,56 @@ export type ClientCommand =
       mentions?: string[];
     }
   | { type: "profile_switch"; profileId: string }
-  | { type: "model_set"; provider: string; modelId: string; thinkingLevel?: string }
+  | {
+      type: "model_set";
+      provider: string;
+      modelId: string;
+      thinkingLevel?: string;
+      mode?: ExecutionMode;
+      sessionId?: string;
+    }
   | { type: "history_page"; before?: number; limit?: number }
   | { type: "repo_import"; path: string; alias?: string; activate?: boolean }
   | { type: "repo_open"; idOrPath: string }
-  | { type: "repo_remove"; id: string };
+  | { type: "repo_remove"; id: string }
+  | {
+      type: "session_create";
+      agentKind: string;
+      repoIdOrPath?: string;
+      title?: string;
+      modelId?: string;
+      useWorktree?: boolean;
+      worktreeName?: string;
+      prompt?: string;
+    }
+  | { type: "session_select"; sessionId: string }
+  | {
+      type: "session_close";
+      sessionId: string;
+      removeWorktree?: boolean;
+      removeBranch?: boolean;
+    }
+  | { type: "session_reset"; sessionId?: string }
+  | { type: "session_compact"; sessionId?: string }
+  | { type: "agent_set_default"; agentKind: string; modelId?: string }
+  | { type: "worktree_diff"; sessionId?: string; taskId?: string }
+  | {
+      type: "worktree_feedback";
+      sessionId?: string;
+      taskId?: string;
+      filePath?: string;
+      comment: string;
+    }
+  | {
+      type: "worktree_ship";
+      action: ShipAction;
+      sessionId?: string;
+      taskId?: string;
+      message?: string;
+      title?: string;
+      body?: string;
+    }
+  | { type: "voice_config"; ttsProvider?: string; muted?: boolean };
 
 // ------------------------------------------------------------ server -> client
 
@@ -233,7 +344,14 @@ export type ServerProjectionEvent =
     }
   | { type: "hello_fail"; error: string }
   | { type: "state_snapshot"; snapshot: StateSnapshot }
-  | { type: "chat_delta"; id: string; delta: string; role?: "assistant"; agentId?: string }
+  | {
+      type: "chat_delta";
+      id: string;
+      delta: string;
+      role?: "assistant";
+      agentId?: string;
+      sessionId?: string;
+    }
   | { type: "chat_final"; entry: ChatEntry }
   | {
       type: "agent_status";
@@ -256,7 +374,16 @@ export type ServerProjectionEvent =
       approvalId?: string;
     }
   | { type: "error"; code: string; message: string }
-  | { type: "history_page"; entries: ChatEntry[]; hasMore: boolean };
+  | { type: "history_page"; entries: ChatEntry[]; hasMore: boolean }
+  | { type: "diff_result"; sessionId: string; summary: string; files: DiffFileEntry[] }
+  | {
+      type: "ship_result";
+      sessionId: string;
+      action: ShipAction;
+      ok: boolean;
+      output: string;
+      url?: string;
+    };
 
 // ------------------------------------------------------------ voice websocket
 

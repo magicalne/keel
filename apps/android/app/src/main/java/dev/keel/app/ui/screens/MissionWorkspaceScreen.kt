@@ -1,6 +1,7 @@
 package dev.keel.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,7 +53,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.keel.app.data.DiffResultState
 import dev.keel.app.protocol.BoardEntryDto
+import dev.keel.app.protocol.ServerProjectionEventDto
 import dev.keel.app.protocol.TaskCardProjectionDto
 import dev.keel.app.protocol.TaskRecordDto
 import dev.keel.app.ui.theme.KeelIcons
@@ -64,11 +67,18 @@ fun MissionWorkspaceScreen(
   workers: List<TaskRecordDto>,
   boardEntries: List<BoardEntryDto>,
   projection: TaskCardProjectionDto?,
+  diffResult: DiffResultState? = null,
+  lastShipResult: ServerProjectionEventDto.ShipResult? = null,
   initialSegment: String = "workers",
   onBack: () -> Unit,
   onSendMessage: (rootTaskId: String, toId: String, text: String) -> Unit,
+  onOpenChat: (taskId: String) -> Unit = {},
+  onInterruptTask: (taskId: String) -> Unit = {},
   onCancelTask: (String) -> Unit,
   onInspectChanges: (String) -> Unit,
+  onSendFeedback: (filePath: String?, comment: String) -> Unit = { _, _ -> },
+  onShip: (action: String, message: String?) -> Unit = { _, _ -> },
+  onArchiveWorktree: () -> Unit = {},
 ) {
   val cs = MaterialTheme.colorScheme
   val sem = LocalKeelSemantics.current
@@ -235,16 +245,34 @@ fun MissionWorkspaceScreen(
               }
               if (active && t.id != rootTask.id) {
                 Spacer(Modifier.width(8.dp))
-                FilledTonalButton(
-                  onClick = { onCancelTask(t.id) },
-                  shape = CircleShape,
-                  colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = sem.dangerContainer,
-                    contentColor = sem.danger,
-                  ),
-                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                  Text("Cancel", style = MaterialTheme.typography.labelMediumEmphasized)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
+                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                      onClick = { onOpenChat(t.id) },
+                      shape = CircleShape,
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                      Text("Chat", style = MaterialTheme.typography.labelMedium)
+                    }
+                    FilledTonalButton(
+                      onClick = { onInterruptTask(t.id) },
+                      shape = CircleShape,
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                      Text("Stop", style = MaterialTheme.typography.labelMedium)
+                    }
+                  }
+                  FilledTonalButton(
+                    onClick = { onCancelTask(t.id) },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                      containerColor = sem.dangerContainer,
+                      contentColor = sem.danger,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                  ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelMediumEmphasized)
+                  }
                 }
               }
             }
@@ -389,89 +417,241 @@ fun MissionWorkspaceScreen(
         }
       }
 
-      "changes" -> LazyColumn(
-        modifier = Modifier.weight(1f).fillMaxWidth(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        val summary = projection?.diffSummary
-        val patch = projection?.diffPatch
-        if (summary.isNullOrBlank() && patch.isNullOrBlank()) {
-          item {
-            Column(
-              modifier = Modifier.fillMaxWidth().padding(top = 56.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-              Icon(KeelIcons.Branch, contentDescription = null, tint = cs.outline, modifier = Modifier.size(32.dp))
-              Spacer(Modifier.height(10.dp))
-              Text("No diff recorded yet", style = MaterialTheme.typography.titleSmallEmphasized, color = cs.onSurface)
-              Text(
-                "Changes from isolated worktrees render here.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = cs.onSurfaceVariant,
-              )
-            }
-          }
-        } else {
-          if (!summary.isNullOrBlank()) {
-            item {
-              Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = cs.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Row(
-                  modifier = Modifier.padding(14.dp),
-                  verticalAlignment = Alignment.CenterVertically,
+      "changes" -> {
+        var feedbackDraft by remember { mutableStateOf("") }
+        var expandedFile by remember { mutableStateOf<String?>(null) }
+        var commitMsg by remember { mutableStateOf("") }
+        val files = diffResult?.files.orEmpty()
+        val summary = diffResult?.summary ?: projection?.diffSummary
+        val fallbackPatch = projection?.diffPatch
+
+        Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+          LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            if (!summary.isNullOrBlank()) {
+              item {
+                Surface(
+                  shape = RoundedCornerShape(16.dp),
+                  color = cs.surfaceContainer,
+                  modifier = Modifier.fillMaxWidth(),
                 ) {
-                  Icon(KeelIcons.Branch, contentDescription = null, tint = sem.emerald, modifier = Modifier.size(16.dp))
-                  Spacer(Modifier.width(8.dp))
+                  Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Icon(KeelIcons.Branch, contentDescription = null, tint = sem.emerald, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                      text = summary,
+                      style = MaterialTheme.typography.labelMedium,
+                      color = cs.onSurface,
+                      fontFamily = FontFamily.Monospace,
+                    )
+                  }
+                }
+              }
+            }
+
+            if (lastShipResult != null) {
+              item {
+                Surface(
+                  shape = RoundedCornerShape(16.dp),
+                  color = if (lastShipResult.ok) sem.emeraldContainer else sem.dangerContainer,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
                   Text(
-                    text = summary,
+                    text = "${lastShipResult.action}: ${lastShipResult.output}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = cs.onSurface,
-                    fontFamily = FontFamily.Monospace,
+                    color = if (lastShipResult.ok) sem.emerald else sem.danger,
+                    modifier = Modifier.padding(12.dp),
                   )
                 }
               }
             }
-          }
-          if (!patch.isNullOrBlank()) {
-            item {
-              // Clinical monospace diff container with edge-to-edge highlight bars
-              Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = cs.surfaceContainerLowest,
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                  Column(
-                    modifier = Modifier
-                      .width(IntrinsicSize.Max)
-                      .padding(vertical = 10.dp),
-                  ) {
-                    for (line in patch.split("\n")) {
-                      val (bg, fg) = when {
-                        line.startsWith("+") && !line.startsWith("+++") -> sem.diffAddBg to sem.diffAddFg
-                        line.startsWith("-") && !line.startsWith("---") -> sem.diffDelBg to sem.diffDelFg
-                        line.startsWith("@@") -> cs.primaryContainer to cs.primary
-                        else -> Color.Transparent to cs.onSurfaceVariant
-                      }
+
+            if (files.isNotEmpty()) {
+              items(files, key = { it.path }) { file ->
+                val isOpen = expandedFile == file.path || files.size == 1
+                Surface(
+                  shape = RoundedCornerShape(18.dp),
+                  color = cs.surfaceContainer,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column {
+                    Row(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expandedFile = if (isOpen && files.size > 1) null else file.path }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
                       Text(
-                        text = line.ifEmpty { " " },
+                        text = file.path,
                         style = MaterialTheme.typography.labelMedium,
-                        color = fg,
+                        color = cs.onSurface,
                         fontFamily = FontFamily.Monospace,
-                        fontWeight = if (line.startsWith("@@")) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                          .fillMaxWidth()
-                          .background(bg)
-                          .padding(start = 12.dp, end = 16.dp, top = 2.dp, bottom = 2.dp),
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                      )
+                      Spacer(Modifier.width(8.dp))
+                      Text(
+                        text = "+${file.added} -${file.removed}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = sem.emerald,
+                        fontFamily = FontFamily.Monospace,
                       )
                     }
+                    if (isOpen && file.patch.isNotBlank()) {
+                      Box(
+                        modifier = Modifier
+                          .fillMaxWidth()
+                          .background(cs.surfaceContainerLowest)
+                          .horizontalScroll(rememberScrollState()),
+                      ) {
+                        Column(modifier = Modifier.width(IntrinsicSize.Max).padding(vertical = 8.dp)) {
+                          for (line in file.patch.split("\n")) {
+                            val (bg, fg) = when {
+                              line.startsWith("+") && !line.startsWith("+++") -> sem.diffAddBg to sem.diffAddFg
+                              line.startsWith("-") && !line.startsWith("---") -> sem.diffDelBg to sem.diffDelFg
+                              line.startsWith("@@") -> cs.primaryContainer to cs.primary
+                              else -> Color.Transparent to cs.onSurfaceVariant
+                            }
+                            Text(
+                              text = line.ifEmpty { " " },
+                              style = MaterialTheme.typography.labelSmall,
+                              color = fg,
+                              fontFamily = FontFamily.Monospace,
+                              maxLines = 1,
+                              softWrap = false,
+                              modifier = Modifier
+                                .fillMaxWidth()
+                                .background(bg)
+                                .padding(horizontal = 12.dp, vertical = 1.dp),
+                            )
+                          }
+                        }
+                      }
+                    }
                   }
+                }
+              }
+            } else if (!fallbackPatch.isNullOrBlank()) {
+              item {
+                Surface(
+                  shape = RoundedCornerShape(20.dp),
+                  color = cs.surfaceContainerLowest,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    Column(modifier = Modifier.width(IntrinsicSize.Max).padding(vertical = 10.dp)) {
+                      for (line in fallbackPatch.split("\n")) {
+                        val (bg, fg) = when {
+                          line.startsWith("+") && !line.startsWith("+++") -> sem.diffAddBg to sem.diffAddFg
+                          line.startsWith("-") && !line.startsWith("---") -> sem.diffDelBg to sem.diffDelFg
+                          line.startsWith("@@") -> cs.primaryContainer to cs.primary
+                          else -> Color.Transparent to cs.onSurfaceVariant
+                        }
+                        Text(
+                          text = line.ifEmpty { " " },
+                          style = MaterialTheme.typography.labelMedium,
+                          color = fg,
+                          fontFamily = FontFamily.Monospace,
+                          maxLines = 1,
+                          softWrap = false,
+                          modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 12.dp, vertical = 2.dp),
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            } else {
+              item {
+                Column(
+                  modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                  Icon(KeelIcons.Branch, contentDescription = null, tint = cs.outline, modifier = Modifier.size(32.dp))
+                  Spacer(Modifier.height(10.dp))
+                  Text("No diff recorded yet", style = MaterialTheme.typography.titleSmallEmphasized, color = cs.onSurface)
+                }
+              }
+            }
+          }
+
+          // Review Feedback + Ship Bar
+          Surface(
+            color = cs.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(shape = CircleShape, color = cs.surfaceContainerLowest, modifier = Modifier.weight(1f)) {
+                  Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    if (feedbackDraft.isEmpty()) {
+                      Text("Send review feedback to worker…", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                    BasicTextField(
+                      value = feedbackDraft,
+                      onValueChange = { feedbackDraft = it },
+                      textStyle = MaterialTheme.typography.bodySmall.copy(color = cs.onSurface),
+                      cursorBrush = SolidColor(cs.primary),
+                      modifier = Modifier.fillMaxWidth(),
+                    )
+                  }
+                }
+                FilledTonalButton(
+                  onClick = {
+                    val trimmed = feedbackDraft.trim()
+                    if (trimmed.isNotEmpty()) {
+                      onSendFeedback(expandedFile ?: files.firstOrNull()?.path, trimmed)
+                      feedbackDraft = ""
+                    }
+                  },
+                  shape = CircleShape,
+                ) {
+                  Text("Send", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FilledTonalButton(
+                  onClick = { onShip("commit", commitMsg.trim().ifEmpty { null }) },
+                  shape = CircleShape,
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Text("Commit", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(
+                  onClick = { onShip("push", null) },
+                  shape = CircleShape,
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Text("Push", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(
+                  onClick = { onShip("pr", rootTask.title) },
+                  shape = CircleShape,
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Text("PR", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(
+                  onClick = onArchiveWorktree,
+                  shape = CircleShape,
+                  colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = sem.dangerContainer,
+                    contentColor = sem.danger,
+                  ),
+                ) {
+                  Text("Archive", style = MaterialTheme.typography.labelMedium)
                 }
               }
             }

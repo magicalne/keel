@@ -19,7 +19,7 @@ import type {
   AgentSpawnOptions,
 } from "@keel/core";
 
-function resolvePiBinary(): string {
+export function resolvePiBinary(): string {
   const local = join(homedir(), ".bun", "bin", "pi");
   return existsSync(local) ? local : "pi";
 }
@@ -58,7 +58,9 @@ export class PiAgentAdapter implements AgentAdapter {
 
   async spawn(opts: AgentSpawnOptions): Promise<AgentHandle> {
     const handleId = `pi-${randomUUID().slice(0, 8)}`;
-    const args = ["--mode", "rpc", ...this.extraArgs];
+    const args = ["--mode", "rpc"];
+    if (opts.model) args.push("--model", opts.model);
+    args.push(...this.extraArgs);
     const proc = spawn(this.binary, args, {
       cwd: opts.cwd,
       env: { ...process.env, ...(opts.env ?? {}) },
@@ -215,6 +217,30 @@ export class PiAgentAdapter implements AgentAdapter {
     const s = this.sessions.get(handleId);
     if (!s) return;
     s.proc.stdin.write(`${JSON.stringify({ type: "abort" })}\n`);
+  }
+
+  async setModel(handleId: string, provider: string, modelId: string): Promise<void> {
+    const s = this.sessions.get(handleId);
+    if (!s) return;
+    s.proc.stdin.write(
+      `${JSON.stringify({ id: `req-${randomUUID().slice(0, 8)}`, type: "set_model", provider, modelId })}\n`,
+    );
+  }
+
+  async setThinkingLevel(handleId: string, level: string): Promise<void> {
+    const s = this.sessions.get(handleId);
+    if (!s) return;
+    s.proc.stdin.write(
+      `${JSON.stringify({ id: `req-${randomUUID().slice(0, 8)}`, type: "set_thinking_level", level })}\n`,
+    );
+  }
+
+  async compact(handleId: string): Promise<void> {
+    const s = this.sessions.get(handleId);
+    if (!s) return;
+    s.proc.stdin.write(
+      `${JSON.stringify({ id: `req-${randomUUID().slice(0, 8)}`, type: "compact" })}\n`,
+    );
   }
 
   async terminate(handleId: string): Promise<void> {

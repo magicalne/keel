@@ -3,8 +3,10 @@ import type {
   BoardEntryKind,
   ClientCommand,
   ClientKind,
+  ExecutionMode,
   LodLevel,
   MessageSource,
+  ShipAction,
   VoiceClientFrame,
   VoiceMode,
 } from "./types.ts";
@@ -23,6 +25,8 @@ const BOARD_KINDS = new Set<string>([
 ]);
 const APPROVAL_DECISIONS = new Set<string>(["approved", "denied"]);
 const VOICE_MODES = new Set<string>(["vad", "ptt"]);
+const EXECUTION_MODES = new Set<string>(["plan", "accept-edits", "auto"]);
+const SHIP_ACTIONS = new Set<string>(["commit", "push", "pr"]);
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -58,7 +62,8 @@ export function parseClientCommand(raw: unknown): ValidationResult<ClientCommand
         !isString(raw.text) ||
         !isString(raw.source) ||
         !MESSAGE_SOURCES.has(raw.source) ||
-        !isOptionalString(raw.targetTaskId)
+        !isOptionalString(raw.targetTaskId) ||
+        !isOptionalString(raw.sessionId)
       ) {
         return { ok: false, error: "invalid chat frame" };
       }
@@ -69,13 +74,20 @@ export function parseClientCommand(raw: unknown): ValidationResult<ClientCommand
           text: raw.text,
           source: raw.source as MessageSource,
           ...(typeof raw.targetTaskId === "string" ? { targetTaskId: raw.targetTaskId } : {}),
+          ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
         },
       };
     case "abort":
-      if (!isOptionalString(raw.taskId)) return { ok: false, error: "invalid abort frame" };
+      if (!isOptionalString(raw.taskId) || !isOptionalString(raw.sessionId)) {
+        return { ok: false, error: "invalid abort frame" };
+      }
       return {
         ok: true,
-        value: { type: "abort", ...(typeof raw.taskId === "string" ? { taskId: raw.taskId } : {}) },
+        value: {
+          type: "abort",
+          ...(typeof raw.taskId === "string" ? { taskId: raw.taskId } : {}),
+          ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
+        },
       };
     case "task_inspect":
       if (!isString(raw.taskId) || !isLod(raw.lod)) {
@@ -160,7 +172,11 @@ export function parseClientCommand(raw: unknown): ValidationResult<ClientCommand
       if (
         !isString(raw.provider) ||
         !isString(raw.modelId) ||
-        !isOptionalString(raw.thinkingLevel)
+        !isOptionalString(raw.thinkingLevel) ||
+        !isOptionalString(raw.sessionId) ||
+        (raw.mode !== undefined &&
+          raw.mode !== null &&
+          (!isString(raw.mode) || !EXECUTION_MODES.has(raw.mode)))
       ) {
         return { ok: false, error: "invalid model_set frame" };
       }
@@ -171,6 +187,8 @@ export function parseClientCommand(raw: unknown): ValidationResult<ClientCommand
           provider: raw.provider,
           modelId: raw.modelId,
           ...(typeof raw.thinkingLevel === "string" ? { thinkingLevel: raw.thinkingLevel } : {}),
+          ...(typeof raw.mode === "string" ? { mode: raw.mode as ExecutionMode } : {}),
+          ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
         },
       };
     case "history_page":
@@ -216,6 +234,168 @@ export function parseClientCommand(raw: unknown): ValidationResult<ClientCommand
         return { ok: false, error: "invalid repo_remove frame" };
       }
       return { ok: true, value: { type: "repo_remove", id: raw.id } };
+    case "session_create":
+      if (
+        !isString(raw.agentKind) ||
+        !raw.agentKind.trim() ||
+        !isOptionalString(raw.repoIdOrPath) ||
+        !isOptionalString(raw.title) ||
+        !isOptionalString(raw.modelId) ||
+        !isOptionalString(raw.worktreeName) ||
+        !isOptionalString(raw.prompt) ||
+        (raw.useWorktree !== undefined &&
+          raw.useWorktree !== null &&
+          typeof raw.useWorktree !== "boolean")
+      ) {
+        return { ok: false, error: "invalid session_create frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "session_create",
+          agentKind: raw.agentKind,
+          ...(typeof raw.repoIdOrPath === "string" ? { repoIdOrPath: raw.repoIdOrPath } : {}),
+          ...(typeof raw.title === "string" ? { title: raw.title } : {}),
+          ...(typeof raw.modelId === "string" ? { modelId: raw.modelId } : {}),
+          ...(typeof raw.useWorktree === "boolean" ? { useWorktree: raw.useWorktree } : {}),
+          ...(typeof raw.worktreeName === "string" ? { worktreeName: raw.worktreeName } : {}),
+          ...(typeof raw.prompt === "string" ? { prompt: raw.prompt } : {}),
+        },
+      };
+    case "session_select":
+      if (!isString(raw.sessionId) || !raw.sessionId.trim()) {
+        return { ok: false, error: "invalid session_select frame" };
+      }
+      return { ok: true, value: { type: "session_select", sessionId: raw.sessionId } };
+    case "session_close":
+      if (
+        !isString(raw.sessionId) ||
+        !raw.sessionId.trim() ||
+        (raw.removeWorktree !== undefined &&
+          raw.removeWorktree !== null &&
+          typeof raw.removeWorktree !== "boolean") ||
+        (raw.removeBranch !== undefined &&
+          raw.removeBranch !== null &&
+          typeof raw.removeBranch !== "boolean")
+      ) {
+        return { ok: false, error: "invalid session_close frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "session_close",
+          sessionId: raw.sessionId,
+          ...(typeof raw.removeWorktree === "boolean"
+            ? { removeWorktree: raw.removeWorktree }
+            : {}),
+          ...(typeof raw.removeBranch === "boolean" ? { removeBranch: raw.removeBranch } : {}),
+        },
+      };
+    case "session_reset":
+      if (!isOptionalString(raw.sessionId)) {
+        return { ok: false, error: "invalid session_reset frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "session_reset",
+          ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
+        },
+      };
+    case "session_compact":
+      if (!isOptionalString(raw.sessionId)) {
+        return { ok: false, error: "invalid session_compact frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "session_compact",
+          ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
+        },
+      };
+    case "agent_set_default":
+      if (!isString(raw.agentKind) || !raw.agentKind.trim() || !isOptionalString(raw.modelId)) {
+        return { ok: false, error: "invalid agent_set_default frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "agent_set_default",
+          agentKind: raw.agentKind,
+          ...(typeof raw.modelId === "string" ? { modelId: raw.modelId } : {}),
+        },
+      };
+    case "worktree_diff":
+      if (!isOptionalString(raw.sessionId) || !isOptionalString(raw.taskId)) {
+        return { ok: false, error: "invalid worktree_diff frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "worktree_diff",
+          ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
+          ...(typeof raw.taskId === "string" ? { taskId: raw.taskId } : {}),
+        },
+      };
+    case "worktree_feedback":
+      if (
+        !isString(raw.comment) ||
+        !raw.comment.trim() ||
+        !isOptionalString(raw.sessionId) ||
+        !isOptionalString(raw.taskId) ||
+        !isOptionalString(raw.filePath)
+      ) {
+        return { ok: false, error: "invalid worktree_feedback frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "worktree_feedback",
+          comment: raw.comment,
+          ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
+          ...(typeof raw.taskId === "string" ? { taskId: raw.taskId } : {}),
+          ...(typeof raw.filePath === "string" ? { filePath: raw.filePath } : {}),
+        },
+      };
+    case "worktree_ship":
+      if (
+        !isString(raw.action) ||
+        !SHIP_ACTIONS.has(raw.action) ||
+        !isOptionalString(raw.sessionId) ||
+        !isOptionalString(raw.taskId) ||
+        !isOptionalString(raw.message) ||
+        !isOptionalString(raw.title) ||
+        !isOptionalString(raw.body)
+      ) {
+        return { ok: false, error: "invalid worktree_ship frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "worktree_ship",
+          action: raw.action as ShipAction,
+          ...(typeof raw.sessionId === "string" ? { sessionId: raw.sessionId } : {}),
+          ...(typeof raw.taskId === "string" ? { taskId: raw.taskId } : {}),
+          ...(typeof raw.message === "string" ? { message: raw.message } : {}),
+          ...(typeof raw.title === "string" ? { title: raw.title } : {}),
+          ...(typeof raw.body === "string" ? { body: raw.body } : {}),
+        },
+      };
+    case "voice_config":
+      if (
+        !isOptionalString(raw.ttsProvider) ||
+        (raw.muted !== undefined && raw.muted !== null && typeof raw.muted !== "boolean")
+      ) {
+        return { ok: false, error: "invalid voice_config frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "voice_config",
+          ...(typeof raw.ttsProvider === "string" ? { ttsProvider: raw.ttsProvider } : {}),
+          ...(typeof raw.muted === "boolean" ? { muted: raw.muted } : {}),
+        },
+      };
     default:
       return { ok: false, error: `unknown client command type '${raw.type}'` };
   }

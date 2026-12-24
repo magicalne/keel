@@ -49,14 +49,17 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.keel.app.data.ConnectionsStore
 import dev.keel.app.data.KeelClient
+import dev.keel.app.data.KeelNotifier
 import dev.keel.app.data.PairLinkParser
 import dev.keel.app.data.SavedConnection
 import dev.keel.app.protocol.ClientCommandDto
 import dev.keel.app.ui.components.KeelFloatingDock
 import dev.keel.app.ui.components.KeelTab
 import dev.keel.app.ui.components.KeelTopBar
+import dev.keel.app.ui.components.ModelConfigSheet
 import dev.keel.app.ui.components.SettingsSheet
 import dev.keel.app.ui.components.VoiceStageOverlay
+import dev.keel.app.ui.components.WorkspaceSessionSheet
 import dev.keel.app.ui.screens.FeedScreen
 import dev.keel.app.ui.screens.MissionWorkspaceScreen
 import dev.keel.app.ui.screens.NowScreen
@@ -96,6 +99,8 @@ private fun KeelAppRoot(store: ConnectionsStore) {
   var selectedRootTaskId by remember { mutableStateOf<String?>(null) }
   var missionInitialSegment by remember { mutableStateOf("workers") }
   var showSettings by remember { mutableStateOf(false) }
+  var showWorkspaceSheet by remember { mutableStateOf(false) }
+  var showModelSheet by remember { mutableStateOf(false) }
   var textMode by remember { mutableStateOf(false) }
   var voiceStageOpen by remember { mutableStateOf(false) }
   var pairError by remember { mutableStateOf<String?>(null) }
@@ -127,7 +132,16 @@ private fun KeelAppRoot(store: ConnectionsStore) {
     missionInitialSegment = "workers"
     val inspectId = focusTaskId ?: state.tasks.values.firstOrNull { it.parentTaskId == rootId }?.id ?: rootId
     client.send(ClientCommandDto.TaskInspect(taskId = inspectId, lod = 2))
+    client.send(ClientCommandDto.WorktreeDiff(taskId = inspectId))
     route = AppRoute.MISSION
+  }
+
+  val pendingCount = state.pendingApprovals.size
+  LaunchedEffect(pendingCount) {
+    val top = state.pendingApprovals.firstOrNull()
+    if (top != null) {
+      KeelNotifier.notify(context, top.id.hashCode(), "Approval needed · ${top.toolName}", top.actionSummary)
+    }
   }
 
   val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -220,16 +234,59 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                   workers = workers,
                   boardEntries = board,
                   projection = proj,
+                  diffResult = state.activeDiff,
+                  lastShipResult = state.lastShipResult,
                   initialSegment = missionInitialSegment,
                   onBack = { route = AppRoute.HOME },
                   onSendMessage = { rId, toId, text ->
                     client.send(ClientCommandDto.AgentMessage(rootTaskId = rId, toId = toId, text = text))
+                  },
+                  onOpenChat = { tid ->
+                    val match = state.sessions.firstOrNull { it.taskId == tid }
+                    if (match != null) {
+                      client.send(ClientCommandDto.SessionSelect(sessionId = match.id))
+                      activeTab = KeelTab.TALK
+                      route = AppRoute.HOME
+                    }
+                  },
+                  onInterruptTask = { tid ->
+                    val match = state.sessions.firstOrNull { it.taskId == tid }
+                    client.send(ClientCommandDto.Abort(taskId = tid, sessionId = match?.id))
                   },
                   onCancelTask = { tid ->
                     client.send(ClientCommandDto.TaskCancel(taskId = tid, reason = "cancelled from Android"))
                   },
                   onInspectChanges = { tid ->
                     client.send(ClientCommandDto.TaskInspect(taskId = tid, lod = 2))
+                    client.send(ClientCommandDto.WorktreeDiff(taskId = tid))
+                  },
+                  onSendFeedback = { filePath, comment ->
+                    client.send(
+                      ClientCommandDto.WorktreeFeedback(
+                        sessionId = state.activeSessionId,
+                        taskId = workers.firstOrNull()?.id ?: rootTask.id,
+                        filePath = filePath,
+                        comment = comment,
+                      ),
+                    )
+                  },
+                  onShip = { action, msg ->
+                    client.send(
+                      ClientCommandDto.WorktreeShip(
+                        action = action,
+                        sessionId = state.activeSessionId,
+                        taskId = workers.firstOrNull()?.id ?: rootTask.id,
+                        message = msg,
+                        title = msg,
+                      ),
+                    )
+                  },
+                  onArchiveWorktree = {
+                    val match = state.sessions.firstOrNull { it.taskId == rootTask.id || it.id == state.activeSessionId }
+                    if (match != null && match.id != "meta") {
+                      client.send(ClientCommandDto.SessionClose(sessionId = match.id, removeWorktree = true))
+                    }
+                    route = AppRoute.HOME
                   },
                 )
               }
@@ -250,10 +307,11 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                 },
                 subtitle = state.activeRepo?.let { r ->
                   if (r.branch != null) "${r.name} · ${r.branch}" else r.name
-                },
+                } ?: state.activeSession?.title,
                 machineName = state.machine,
                 linkStatus = state.linkStatus,
                 onOpenSettings = { showSettings = true },
+                onOpenWorkspace = { showWorkspaceSheet = true },
               )
 
               AnimatedContent(
@@ -277,6 +335,20 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                   KeelTab.TALK -> TalkScreen(
                     state = state,
                     onOpenMission = { rootId -> openMission(rootId, null) },
+                    onOpenSessions = { showWorkspaceSheet = true },
+                    onOpenModelConfig = { showModelSheet = true },
+                    onOpenReview = {
+                      val rootId = state.tasks.values.firstOrNull { it.id == state.activeSession?.taskId }?.rootTaskId
+                        ?: state.tasks.values.firstOrNull()?.rootTaskId
+                      client.send(ClientCommandDto.WorktreeDiff(sessionId = state.activeSessionId))
+                      if (rootId != null) {
+                        selectedRootTaskId = rootId
+                        missionInitialSegment = "changes"
+                        route = AppRoute.MISSION
+                      } else {
+                        showWorkspaceSheet = true
+                      }
+                    },
                   )
 
                   KeelTab.FEED -> FeedScreen(
@@ -320,7 +392,28 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                 if (msg.isNotEmpty()) {
                   draft = ""
                   textMode = false
-                  client.send(ClientCommandDto.Chat(text = msg, source = "text"))
+                  when {
+                    msg == "/switch" || msg == "/repo" -> showWorkspaceSheet = true
+                    msg == "/model" -> showModelSheet = true
+                    msg == "/new" -> client.send(ClientCommandDto.SessionReset(sessionId = state.activeSessionId))
+                    msg == "/compact" -> client.send(ClientCommandDto.SessionCompact(sessionId = state.activeSessionId))
+                    msg == "/review" -> {
+                      client.send(ClientCommandDto.WorktreeDiff(sessionId = state.activeSessionId))
+                      val rootId = state.tasks.values.firstOrNull()?.rootTaskId
+                      if (rootId != null) {
+                        selectedRootTaskId = rootId
+                        missionInitialSegment = "changes"
+                        route = AppRoute.MISSION
+                      }
+                    }
+                    else -> client.send(
+                      ClientCommandDto.Chat(
+                        text = msg,
+                        source = "text",
+                        sessionId = state.activeSessionId,
+                      ),
+                    )
+                  }
                 }
               },
               onStartVoice = {
@@ -355,6 +448,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
         val topApr = state.pendingApprovals.firstOrNull()
         VoiceStageOverlay(
           voice = voiceState,
+          ttsMuted = state.ttsMuted,
           lastAssistantReply = state.chat.lastOrNull { it.role == "assistant" }?.text,
           pendingApprovalSummary = topApr?.actionSummary,
           onApproveQuick = {
@@ -362,11 +456,110 @@ private fun KeelAppRoot(store: ConnectionsStore) {
               client.send(ClientCommandDto.ApprovalDecide(approvalId = topApr.id, decision = "approved"))
             }
           },
+          onToggleMode = { nextMode ->
+            if (activeConn != null) voiceController.setMode(activeConn, nextMode)
+          },
+          onToggleMute = {
+            client.send(ClientCommandDto.VoiceConfig(muted = !state.ttsMuted))
+          },
+          onPttStart = { voiceController.pttStart() },
+          onPttEnd = { voiceController.pttEnd() },
           onInterrupt = { voiceController.interrupt() },
           onClose = {
             voiceController.stop()
             voiceStageOpen = false
           },
+        )
+      }
+
+      if (showWorkspaceSheet) {
+        WorkspaceSessionSheet(
+          workspaceDir = state.workspaceDir,
+          activeSessionId = state.activeSessionId,
+          sessions = state.sessions,
+          repos = state.repos,
+          agents = state.agents,
+          defaultAgent = state.defaultAgent,
+          onSelectSession = { sid ->
+            client.send(ClientCommandDto.SessionSelect(sessionId = sid))
+            activeTab = KeelTab.TALK
+          },
+          onCloseSession = { sid, rmWt ->
+            client.send(ClientCommandDto.SessionClose(sessionId = sid, removeWorktree = rmWt))
+          },
+          onCreateSession = { agentKind, repoIdOrPath, useWorktree, wtName, prompt ->
+            client.send(
+              ClientCommandDto.SessionCreate(
+                agentKind = agentKind,
+                repoIdOrPath = repoIdOrPath,
+                useWorktree = useWorktree,
+                worktreeName = wtName,
+                prompt = prompt,
+              ),
+            )
+            activeTab = KeelTab.TALK
+          },
+          onOpenRepo = { idOrPath ->
+            client.send(ClientCommandDto.RepoOpen(idOrPath = idOrPath))
+          },
+          onImportRepo = { path ->
+            client.send(ClientCommandDto.RepoImport(path = path, activate = true))
+          },
+          onRemoveRepo = { id ->
+            client.send(ClientCommandDto.RepoRemove(id = id))
+          },
+          onDismiss = { showWorkspaceSheet = false },
+        )
+      }
+
+      if (showModelSheet) {
+        val sess = state.activeSession
+        ModelConfigSheet(
+          activeModelId = sess?.modelId ?: state.defaultModel,
+          activeEffort = sess?.thinkingLevel ?: state.defaultThinkingLevel,
+          activeMode = sess?.mode ?: state.defaultMode,
+          defaultAgent = state.defaultAgent,
+          models = state.models,
+          agents = state.agents,
+          onSelectModel = { provider, modelId ->
+            client.send(
+              ClientCommandDto.ModelSet(
+                provider = provider,
+                modelId = modelId,
+                sessionId = state.activeSessionId,
+              ),
+            )
+          },
+          onSelectEffort = { effort ->
+            client.send(
+              ClientCommandDto.ModelSet(
+                provider = sess?.agentKind ?: state.defaultAgent,
+                modelId = sess?.modelId ?: state.defaultModel,
+                thinkingLevel = effort,
+                sessionId = state.activeSessionId,
+              ),
+            )
+          },
+          onSelectMode = { mode ->
+            client.send(
+              ClientCommandDto.ModelSet(
+                provider = sess?.agentKind ?: state.defaultAgent,
+                modelId = sess?.modelId ?: state.defaultModel,
+                mode = mode,
+                sessionId = state.activeSessionId,
+              ),
+            )
+          },
+          onSelectDefaultAgent = { kind ->
+            client.send(ClientCommandDto.AgentSetDefault(agentKind = kind))
+          },
+          onNewSession = {
+            client.send(ClientCommandDto.SessionReset(sessionId = state.activeSessionId))
+          },
+          onCompactSession = {
+            client.send(ClientCommandDto.SessionCompact(sessionId = state.activeSessionId))
+          },
+          onDismiss = { showModelSheet = false },
         )
       }
 

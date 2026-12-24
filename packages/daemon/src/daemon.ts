@@ -11,14 +11,26 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import type { AddressInfo } from "node:net";
 import type { KeelInstance, WorkspaceRef } from "@keel/core";
 import {
+  type AgentRuntimeInfo,
+  type ExecutionMode,
+  type ModelInfo,
   type PairInfo,
   type ServerProjectionEvent,
   type StateSnapshot,
+  type ThinkingEffort,
   parseClientCommand,
 } from "@keel/protocol";
 import type { RepoRegistryLike } from "@keel/tools-builtin";
 import { WebSocket, WebSocketServer } from "ws";
-import { buildPairInfo, tokensMatch, writePairFile } from "./config.ts";
+import {
+  type KeelHostConfig,
+  buildPairInfo,
+  saveHostConfig,
+  tokensMatch,
+  writePairFile,
+} from "./config.ts";
+import { getStructuredDiff, shipChanges } from "./git-ops.ts";
+import type { SessionManager } from "./session-manager.ts";
 
 export interface VoiceUpstreamConfig {
   url: () => string | undefined;
@@ -32,7 +44,11 @@ export interface KeelDaemonOptions {
   version?: string;
   workspaceRefs?: Map<string, WorkspaceRef>;
   repoRegistry?: RepoRegistryLike;
+  sessionManager?: SessionManager;
+  hostConfig?: KeelHostConfig;
+  modelCatalog?: { agents: AgentRuntimeInfo[]; models: ModelInfo[] };
   voice?: VoiceUpstreamConfig;
+  onVoiceConfig?: (cfg: { ttsProvider?: string; muted?: boolean }) => void;
   writePairJson?: boolean;
   dataDir?: string;
   /** Optional custom handler for `chat` (e.g. scripted daemon tests/E2E). */
@@ -182,8 +198,17 @@ export class KeelDaemon {
 
   buildSnapshot(): StateSnapshot {
     const snap = this.opts.keel.projections.buildSnapshot(this.opts.keel.profileId);
+    const activeSessionId = this.opts.sessionManager?.getActiveId() ?? "meta";
+    const chatPage = this.opts.sessionManager
+      ? this.opts.keel.store.listChatEntries(this.opts.keel.profileId, {
+          sessionId: activeSessionId,
+          limit: 80,
+        })
+      : { entries: snap.chat, hasMore: snap.hasMoreChat };
     return {
       ...snap,
+      chat: chatPage.entries,
+      hasMoreChat: chatPage.hasMore,
       ...(this.opts.repoRegistry
         ? {
             workspaceDir: this.opts.repoRegistry.getWorkspaceDir(),
@@ -191,6 +216,17 @@ export class KeelDaemon {
           }
         : {}),
       voiceReady: this.opts.voice?.ready() ?? false,
+      activeSessionId,
+      ...(this.opts.sessionManager ? { sessions: this.opts.sessionManager.list() } : {}),
+      ...(this.opts.modelCatalog
+        ? { models: this.opts.modelCatalog.models, agents: this.opts.modelCatalog.agents }
+        : {}),
+      defaultAgent: this.opts.hostConfig?.defaultAgent ?? "agy",
+      defaultModel: this.opts.hostConfig?.defaultModel ?? "gemini-helium-low",
+      defaultThinkingLevel: this.opts.hostConfig?.defaultThinkingLevel ?? "off",
+      defaultMode: this.opts.hostConfig?.defaultMode ?? "accept-edits",
+      ttsMuted: this.opts.hostConfig?.ttsMuted ?? false,
+      ttsProvider: this.opts.hostConfig?.ttsProvider ?? "auto",
     };
   }
 
@@ -209,6 +245,7 @@ export class KeelDaemon {
       event.type === "chat_final" &&
       event.entry.role === "assistant" &&
       event.entry.text.trim() &&
+      !this.opts.hostConfig?.ttsMuted &&
       this.voiceUpstreams.size > 0
     ) {
       const speakPayload = JSON.stringify({
@@ -244,7 +281,7 @@ export class KeelDaemon {
         ok: true,
         profileId: this.opts.keel.profileId,
         machine: this.opts.machine,
-        version: this.opts.version ?? "0.4.0",
+        version: this.opts.version ?? "0.5.0",
         activeTasks,
         pendingApprovals,
         voiceReady: this.opts.voice?.ready() ?? false,
@@ -354,7 +391,7 @@ export class KeelDaemon {
           type: "hello_ok",
           profileId: this.opts.keel.profileId,
           machine: this.opts.machine,
-          version: this.opts.version ?? "0.4.0",
+          version: this.opts.version ?? "0.5.0",
           voiceReady: this.opts.voice?.ready() ?? false,
           snapshot: this.buildSnapshot(),
         });
@@ -384,12 +421,20 @@ export class KeelDaemon {
       case "chat":
         if (this.opts.onChat) {
           await this.opts.onChat(cmd.text, cmd.source, cmd.targetTaskId);
+        } else if (this.opts.sessionManager) {
+          await this.opts.sessionManager.sendMessage(
+            cmd.sessionId ?? this.opts.sessionManager.getActiveId(),
+            cmd.text,
+            cmd.source,
+          );
         } else {
           await this.opts.keel.submitUserMessage(cmd.text, cmd.source);
         }
         break;
       case "abort":
-        if (this.opts.keel.runtime) {
+        if (this.opts.sessionManager) {
+          await this.opts.sessionManager.abort(cmd.sessionId);
+        } else if (this.opts.keel.runtime) {
           await this.opts.keel.runtime.abort(this.opts.keel.metaSessionId);
         }
         break;
@@ -446,20 +491,212 @@ export class KeelDaemon {
         break;
       case "history_page": {
         const page = this.opts.keel.store.listChatEntries(this.opts.keel.profileId, {
+          sessionId: this.opts.sessionManager?.getActiveId(),
           before: cmd.before,
           limit: cmd.limit,
         });
         this.sendEvent(ws, { type: "history_page", entries: page.entries, hasMore: page.hasMore });
         break;
       }
-      case "model_set":
-        if (this.opts.keel.runtime) {
+      case "model_set": {
+        const targetSessionId = cmd.sessionId ?? this.opts.sessionManager?.getActiveId() ?? "meta";
+        const thinkingLevel = cmd.thinkingLevel as ThinkingEffort | undefined;
+        const mode = cmd.mode as ExecutionMode | undefined;
+        if (this.opts.sessionManager) {
+          await this.opts.sessionManager.configure(targetSessionId, {
+            provider: cmd.provider,
+            modelId: cmd.modelId,
+            thinkingLevel,
+            mode,
+          });
+        } else if (this.opts.keel.runtime) {
           await this.opts.keel.runtime.configure(this.opts.keel.metaSessionId, {
             model: { provider: cmd.provider, modelId: cmd.modelId },
             thinkingLevel: cmd.thinkingLevel,
           });
         }
+        if (this.opts.hostConfig) {
+          if (cmd.modelId) this.opts.hostConfig.defaultModel = cmd.modelId;
+          if (thinkingLevel) this.opts.hostConfig.defaultThinkingLevel = thinkingLevel;
+          if (mode) this.opts.hostConfig.defaultMode = mode;
+          if (this.opts.dataDir) saveHostConfig(this.opts.hostConfig, this.opts.dataDir);
+        }
+        this.broadcastSnapshot();
         break;
+      }
+      case "agent_set_default": {
+        if (this.opts.hostConfig) {
+          this.opts.hostConfig.defaultAgent = cmd.agentKind;
+          if (cmd.modelId) this.opts.hostConfig.defaultModel = cmd.modelId;
+          if (this.opts.dataDir) saveHostConfig(this.opts.hostConfig, this.opts.dataDir);
+        }
+        this.broadcastSnapshot();
+        this.sendEvent(ws, {
+          type: "notification",
+          level: "info",
+          title: "Default agent updated",
+          body: `${cmd.agentKind}${cmd.modelId ? ` · ${cmd.modelId}` : ""}`,
+        });
+        break;
+      }
+      case "session_create": {
+        if (!this.opts.sessionManager) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "SESSION_ERROR",
+            message: "session manager not available",
+          });
+          return;
+        }
+        try {
+          const rec = await this.opts.sessionManager.create(cmd);
+          this.broadcastSnapshot();
+          this.sendEvent(ws, {
+            type: "notification",
+            level: "info",
+            title: "Session started",
+            body: `${rec.title} (${rec.agentKind})`,
+          });
+        } catch (err) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "SESSION_ERROR",
+            message: (err as Error).message,
+          });
+        }
+        break;
+      }
+      case "session_select": {
+        if (!this.opts.sessionManager) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "SESSION_ERROR",
+            message: "session manager not available",
+          });
+          return;
+        }
+        try {
+          this.opts.sessionManager.select(cmd.sessionId);
+          this.broadcastSnapshot();
+        } catch (err) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "SESSION_ERROR",
+            message: (err as Error).message,
+          });
+        }
+        break;
+      }
+      case "session_close": {
+        if (!this.opts.sessionManager) return;
+        const closed = await this.opts.sessionManager.close(cmd.sessionId, {
+          removeWorktree: cmd.removeWorktree,
+          removeBranch: cmd.removeBranch,
+        });
+        if (!closed) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "SESSION_ERROR",
+            message: `cannot close session: ${cmd.sessionId}`,
+          });
+          return;
+        }
+        this.broadcastSnapshot();
+        break;
+      }
+      case "session_reset": {
+        if (this.opts.sessionManager) {
+          await this.opts.sessionManager.reset(cmd.sessionId);
+        } else {
+          this.opts.keel.store.clearChatEntries(this.opts.keel.profileId, "meta");
+        }
+        this.broadcastSnapshot();
+        this.sendEvent(ws, {
+          type: "notification",
+          level: "info",
+          title: "New session",
+          body: "Cleared conversation history.",
+        });
+        break;
+      }
+      case "session_compact": {
+        const msg = this.opts.sessionManager
+          ? await this.opts.sessionManager.compact(cmd.sessionId)
+          : "Compaction requested.";
+        this.sendEvent(ws, {
+          type: "notification",
+          level: "info",
+          title: "Compacted",
+          body: msg,
+        });
+        break;
+      }
+      case "worktree_diff": {
+        const sessionId = cmd.sessionId ?? this.opts.sessionManager?.getActiveId() ?? "meta";
+        const ref = cmd.taskId ? this.opts.workspaceRefs?.get(cmd.taskId) : undefined;
+        const cwd =
+          ref?.path ??
+          this.opts.sessionManager?.get(sessionId)?.cwd ??
+          this.opts.repoRegistry?.getActive()?.path ??
+          this.opts.repoRegistry?.getWorkspaceDir() ??
+          process.cwd();
+        const diff = await getStructuredDiff(cwd);
+        this.sendEvent(ws, {
+          type: "diff_result",
+          sessionId,
+          summary: diff.summary,
+          files: diff.files,
+        });
+        break;
+      }
+      case "worktree_feedback": {
+        const sessionId = cmd.sessionId ?? this.opts.sessionManager?.getActiveId() ?? "meta";
+        const prefix = cmd.filePath
+          ? `Review feedback on \`${cmd.filePath}\`:\n`
+          : "Review feedback:\n";
+        const body = `${prefix}${cmd.comment}`;
+        if (this.opts.sessionManager) {
+          await this.opts.sessionManager.sendMessage(sessionId, body, "text");
+        } else {
+          await this.opts.keel.submitUserMessage(body, "text");
+        }
+        break;
+      }
+      case "worktree_ship": {
+        const sessionId = cmd.sessionId ?? this.opts.sessionManager?.getActiveId() ?? "meta";
+        const ref = cmd.taskId ? this.opts.workspaceRefs?.get(cmd.taskId) : undefined;
+        const cwd =
+          ref?.path ??
+          this.opts.sessionManager?.get(sessionId)?.cwd ??
+          this.opts.repoRegistry?.getActive()?.path ??
+          this.opts.repoRegistry?.getWorkspaceDir() ??
+          process.cwd();
+        const res = await shipChanges(cwd, {
+          action: cmd.action,
+          message: cmd.message,
+          title: cmd.title,
+          body: cmd.body,
+        });
+        this.sendEvent(ws, {
+          type: "ship_result",
+          sessionId,
+          action: cmd.action,
+          ok: res.ok,
+          output: res.output,
+          ...(res.url ? { url: res.url } : {}),
+        });
+        break;
+      }
+      case "voice_config": {
+        if (this.opts.hostConfig) {
+          if (cmd.ttsProvider !== undefined) this.opts.hostConfig.ttsProvider = cmd.ttsProvider;
+          if (cmd.muted !== undefined) this.opts.hostConfig.ttsMuted = cmd.muted;
+          if (this.opts.dataDir) saveHostConfig(this.opts.hostConfig, this.opts.dataDir);
+        }
+        this.opts.onVoiceConfig?.({ ttsProvider: cmd.ttsProvider, muted: cmd.muted });
+        this.broadcastSnapshot();
+        break;
+      }
       case "profile_switch":
         if (cmd.profileId !== this.opts.keel.profileId) {
           this.sendEvent(ws, {
@@ -488,6 +725,7 @@ export class KeelDaemon {
             alias: cmd.alias,
             activate: cmd.activate,
           });
+          this.opts.sessionManager?.syncActiveRepo();
           this.broadcastSnapshot();
           this.sendEvent(ws, {
             type: "notification",
@@ -515,6 +753,7 @@ export class KeelDaemon {
         }
         try {
           const repo = await this.opts.repoRegistry.openRepo(cmd.idOrPath);
+          this.opts.sessionManager?.syncActiveRepo();
           this.broadcastSnapshot();
           this.sendEvent(ws, {
             type: "notification",
@@ -549,6 +788,7 @@ export class KeelDaemon {
           });
           return;
         }
+        this.opts.sessionManager?.syncActiveRepo();
         this.broadcastSnapshot();
         this.sendEvent(ws, {
           type: "notification",

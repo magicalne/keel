@@ -358,4 +358,218 @@ describe("@keel/daemon", () => {
       rmSync(repoDir, { recursive: true, force: true });
     }
   });
+
+  test("uniform sessions: session_create, session_select isolation, model_set, worktree_diff, worktree_ship, session_close", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { RepoRegistry } = await import("@keel/workspace-worktree");
+    const { SessionManager } = await import("../src/session-manager.ts");
+    const { loadOrCreateHostConfig } = await import("../src/config.ts");
+
+    const wsDir = mkdtempSync(join(tmpdir(), "keel-sm-ws-"));
+    const dataDir = mkdtempSync(join(tmpdir(), "keel-sm-data-"));
+    const repoDir = mkdtempSync(join(tmpdir(), "keel-sm-repo-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@keel.local"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Keel Test"], { cwd: repoDir });
+      writeFileSync(join(repoDir, "README.md"), "# demo\n");
+      execFileSync("git", ["add", "."], { cwd: repoDir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir });
+
+      const hostConfig = loadOrCreateHostConfig(dataDir);
+      const repoRegistry = new RepoRegistry({ dataDir, workspaceDir: wsDir });
+      await repoRegistry.importRepo(repoDir, { alias: "demo", activate: true });
+
+      const keel = createKeel({ profileId: "personal-ade", sqlitePath: ":memory:" });
+      await keel.start();
+      const fakeAdapter = {
+        kind: "agy",
+        capabilities: { streaming: true, resumable: true, interactiveApprovals: false },
+        async spawn(opts: any) {
+          queueMicrotask(() => {
+            opts.onEvent({ type: "text_delta", delta: "Reply: " });
+            opts.onEvent({ type: "final", text: `Reply: ${opts.prompt}` });
+          });
+          return {
+            handleId: "fake-1",
+            adapterKind: "agy",
+            taskId: opts.taskId,
+            status: "running" as const,
+          };
+        },
+        async send(_id: string, msg: string) {
+          void msg;
+        },
+        async interrupt() {},
+        async terminate() {},
+        async inspect() {
+          return undefined;
+        },
+      };
+
+      const daemonRef: { current?: KeelDaemon } = {};
+      const sessionManager = new SessionManager({
+        dataDir,
+        keel,
+        hostConfig,
+        repoRegistry,
+        onChange: () => daemonRef.current?.broadcastSnapshot(),
+        getAdapter: (k) => (k === "agy" ? fakeAdapter : undefined),
+      });
+
+      const daemon = new KeelDaemon({
+        keel,
+        token: "sm-tok",
+        machine: "sm-box",
+        writePairJson: false,
+        dataDir,
+        hostConfig,
+        repoRegistry,
+        sessionManager,
+        modelCatalog: {
+          agents: [
+            { kind: "agy", label: "agy", available: true, defaultModel: "gemini-helium-low" },
+          ],
+          models: [
+            {
+              provider: "agy",
+              id: "gemini-helium-low",
+              label: "Gemini Helium (Low)",
+              agentKind: "agy",
+            },
+            {
+              provider: "agy",
+              id: "gemini-4-neon-medium",
+              label: "Gemini Neon (Medium)",
+              agentKind: "agy",
+            },
+          ],
+        },
+      });
+      daemonRef.current = daemon;
+      const pair = await daemon.listen(0, "127.0.0.1");
+      const ws = new WebSocket(`ws://127.0.0.1:${pair.port}/ws`);
+      const events: Array<Record<string, any>> = [];
+      await new Promise<void>((resolve) => {
+        ws.once("open", () => {
+          ws.send(JSON.stringify({ type: "hello", token: "sm-tok", client: "test" }));
+        });
+        ws.on("message", (d) => {
+          const ev = JSON.parse(d.toString());
+          events.push(ev);
+          if (ev.type === "hello_ok") resolve();
+        });
+      });
+
+      const waitFor = (pred: (ev: Record<string, any>) => boolean) =>
+        new Promise<Record<string, any>>((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const t = setInterval(() => {
+            const hit = [...events].reverse().find(pred);
+            if (hit) {
+              clearInterval(t);
+              resolve(hit);
+            } else if (Date.now() > deadline) {
+              clearInterval(t);
+              reject(new Error(`Timeout waiting for event; count=${events.length}`));
+            }
+          }, 15);
+        });
+
+      // Seed a message in meta session
+      keel.store.upsertChatEntry("personal-ade", {
+        id: "meta-msg-1",
+        sessionId: "meta",
+        role: "user",
+        text: "Meta-only message",
+        source: "text",
+        ts: Date.now(),
+      });
+
+      // Create a new agy session bound to repo "demo"
+      ws.send(
+        JSON.stringify({
+          type: "session_create",
+          agentKind: "agy",
+          repoIdOrPath: "demo",
+          title: "Repo Agent",
+          prompt: "hello repo",
+        }),
+      );
+      const createdEv = await waitFor(
+        (e) =>
+          e.type === "state_snapshot" &&
+          e.snapshot?.sessions?.some((s: any) => s.title === "Repo Agent") &&
+          e.snapshot?.chat?.some((c: any) => c.text === "Reply: hello repo"),
+      );
+      const newSessionId = createdEv.snapshot.activeSessionId;
+      expect(newSessionId).not.toBe("meta");
+      // Meta-only message must NOT leak into the new session transcript
+      expect(createdEv.snapshot.chat.some((c: any) => c.text === "Meta-only message")).toBe(false);
+
+      // Switch back to meta -> meta message reloads, repo message does not leak
+      ws.send(JSON.stringify({ type: "session_select", sessionId: "meta" }));
+      const metaSnap = await waitFor(
+        (e) =>
+          e.type === "state_snapshot" &&
+          e.snapshot?.activeSessionId === "meta" &&
+          e.snapshot?.chat?.some((c: any) => c.text === "Meta-only message"),
+      );
+      expect(metaSnap.snapshot.chat.some((c: any) => c.text === "Reply: hello repo")).toBe(false);
+
+      // Switch model & default agent
+      ws.send(
+        JSON.stringify({
+          type: "model_set",
+          provider: "agy",
+          modelId: "gemini-4-neon-medium",
+          thinkingLevel: "medium",
+          mode: "plan",
+        }),
+      );
+      const afterModel = await waitFor(
+        (e) => e.type === "state_snapshot" && e.snapshot?.defaultModel === "gemini-4-neon-medium",
+      );
+      expect(afterModel.snapshot.defaultMode).toBe("plan");
+
+      ws.send(
+        JSON.stringify({ type: "agent_set_default", agentKind: "pi", modelId: "pi-default" }),
+      );
+      await waitFor((e) => e.type === "state_snapshot" && e.snapshot?.defaultAgent === "pi");
+
+      // Modify file in repoDir -> verify structured worktree_diff + worktree_ship commit
+      writeFileSync(join(repoDir, "README.md"), "# demo updated\n");
+      ws.send(JSON.stringify({ type: "worktree_diff", sessionId: newSessionId }));
+      const diffEv = await waitFor((e) => e.type === "diff_result");
+      expect(diffEv.files.length).toBe(1);
+      expect(diffEv.files[0].path).toBe("README.md");
+
+      ws.send(
+        JSON.stringify({
+          type: "worktree_ship",
+          action: "commit",
+          sessionId: newSessionId,
+          message: "feat: update readme",
+        }),
+      );
+      const shipEv = await waitFor((e) => e.type === "ship_result");
+      expect(shipEv.ok).toBe(true);
+
+      // Close session
+      ws.send(JSON.stringify({ type: "session_close", sessionId: newSessionId }));
+      await waitFor(
+        (e) =>
+          e.type === "state_snapshot" &&
+          !e.snapshot?.sessions?.some((s: any) => s.id === newSessionId),
+      );
+
+      ws.close();
+      await daemon.close();
+      await keel.stop();
+    } finally {
+      rmSync(wsDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
 });
