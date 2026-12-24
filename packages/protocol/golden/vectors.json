@@ -1,0 +1,590 @@
+{
+  "schemaVersion": 1,
+  "tasks": [
+    {
+      "id": "m-root-1",
+      "rootTaskId": "m-root-1",
+      "profileId": "personal-ade",
+      "title": "Refactor auth refresh flow",
+      "description": "Split implementation and review across isolated worktrees.",
+      "status": "running",
+      "assignedAgentId": "meta",
+      "adapterKind": "meta",
+      "lod0Summary": "2 child workers active",
+      "createdAt": 1766500000000,
+      "updatedAt": 1766500005000
+    },
+    {
+      "id": "t-impl-1",
+      "parentTaskId": "m-root-1",
+      "rootTaskId": "m-root-1",
+      "profileId": "personal-ade",
+      "title": "Implement token refresh",
+      "status": "waiting_approval",
+      "assignedAgentId": "worker-agy",
+      "adapterKind": "agy",
+      "workspaceRef": "keel/t-impl-1",
+      "lod0Summary": "awaiting approval for migration",
+      "createdAt": 1766500001000,
+      "updatedAt": 1766500006000
+    }
+  ],
+  "boardEntries": [
+    {
+      "id": "b-1",
+      "rootTaskId": "m-root-1",
+      "taskId": "t-impl-1",
+      "authorId": "worker-agy",
+      "authorKind": "agent",
+      "kind": "mention",
+      "mentions": [
+        "worker-pi"
+      ],
+      "text": "@worker-pi Refresh logic ready for review in keel/t-impl-1.",
+      "artifactRef": "commit:abc1234",
+      "createdAt": 1766500004000
+    }
+  ],
+  "approvals": [
+    {
+      "id": "apr-1",
+      "profileId": "personal-ade",
+      "taskId": "t-impl-1",
+      "agentId": "worker-agy",
+      "toolName": "shell_exec",
+      "actionSummary": "Run database migration against staging?",
+      "payloadPreview": "bun run db:migrate --env staging",
+      "status": "pending",
+      "createdAt": 1766500006000
+    }
+  ],
+  "pairInfo": {
+    "machine": "dev-linux",
+    "host": "192.168.1.42",
+    "port": 8790,
+    "token": "keel-test-token-123",
+    "urls": [
+      "http://192.168.1.42:8790/?pair=keel-test-token-123"
+    ],
+    "fingerprint": "a1b2c3d4",
+    "profileId": "personal-ade"
+  },
+  "clientCommands": [
+    {
+      "type": "hello",
+      "token": "keel-test-token-123",
+      "client": "android"
+    },
+    {
+      "type": "chat",
+      "text": "Status update?",
+      "source": "voice",
+      "targetTaskId": "t-impl-1"
+    },
+    {
+      "type": "abort",
+      "taskId": "t-impl-1"
+    },
+    {
+      "type": "task_inspect",
+      "taskId": "t-impl-1",
+      "lod": 2
+    },
+    {
+      "type": "task_cancel",
+      "taskId": "t-impl-1",
+      "reason": "superseded"
+    },
+    {
+      "type": "agent_message",
+      "rootTaskId": "m-root-1",
+      "toId": "worker-pi",
+      "text": "Focus on expiry edge case."
+    },
+    {
+      "type": "approval_decide",
+      "approvalId": "apr-1",
+      "decision": "approved",
+      "note": "looks safe"
+    },
+    {
+      "type": "board_post",
+      "rootTaskId": "m-root-1",
+      "taskId": "t-impl-1",
+      "kind": "decision",
+      "text": "Use 15m access token TTL.",
+      "mentions": [
+        "worker-agy"
+      ]
+    },
+    {
+      "type": "profile_switch",
+      "profileId": "personal-ade"
+    },
+    {
+      "type": "model_set",
+      "provider": "agy",
+      "modelId": "gemini-helium-low",
+      "thinkingLevel": "off"
+    },
+    {
+      "type": "history_page",
+      "before": 1766500000000,
+      "limit": 25
+    }
+  ],
+  "serverEvents": [
+    {
+      "type": "hello_ok",
+      "profileId": "personal-ade",
+      "machine": "dev-linux",
+      "version": "0.1.0",
+      "voiceReady": true,
+      "snapshot": {
+        "profileId": "personal-ade",
+        "agentState": "waiting_approval",
+        "statusText": "waiting on your approval",
+        "tasks": [
+          {
+            "id": "m-root-1",
+            "rootTaskId": "m-root-1",
+            "profileId": "personal-ade",
+            "title": "Refactor auth refresh flow",
+            "description": "Split implementation and review across isolated worktrees.",
+            "status": "running",
+            "assignedAgentId": "meta",
+            "adapterKind": "meta",
+            "lod0Summary": "2 child workers active",
+            "createdAt": 1766500000000,
+            "updatedAt": 1766500005000
+          },
+          {
+            "id": "t-impl-1",
+            "parentTaskId": "m-root-1",
+            "rootTaskId": "m-root-1",
+            "profileId": "personal-ade",
+            "title": "Implement token refresh",
+            "status": "waiting_approval",
+            "assignedAgentId": "worker-agy",
+            "adapterKind": "agy",
+            "workspaceRef": "keel/t-impl-1",
+            "lod0Summary": "awaiting approval for migration",
+            "createdAt": 1766500001000,
+            "updatedAt": 1766500006000
+          }
+        ],
+        "boardEntries": [
+          {
+            "id": "b-1",
+            "rootTaskId": "m-root-1",
+            "taskId": "t-impl-1",
+            "authorId": "worker-agy",
+            "authorKind": "agent",
+            "kind": "mention",
+            "mentions": [
+              "worker-pi"
+            ],
+            "text": "@worker-pi Refresh logic ready for review in keel/t-impl-1.",
+            "artifactRef": "commit:abc1234",
+            "createdAt": 1766500004000
+          }
+        ],
+        "approvals": [
+          {
+            "id": "apr-1",
+            "profileId": "personal-ade",
+            "taskId": "t-impl-1",
+            "agentId": "worker-agy",
+            "toolName": "shell_exec",
+            "actionSummary": "Run database migration against staging?",
+            "payloadPreview": "bun run db:migrate --env staging",
+            "status": "pending",
+            "createdAt": 1766500006000
+          }
+        ],
+        "chat": [
+          {
+            "id": "c-1",
+            "role": "user",
+            "text": "Fix token refresh with two workers.",
+            "source": "voice",
+            "ts": 1766500000000
+          },
+          {
+            "id": "c-2",
+            "role": "assistant",
+            "text": "On it. Spawned implementation and review workers under mission m-root-1.",
+            "source": "text",
+            "ts": 1766500002000,
+            "agentId": "meta",
+            "agentColor": "#E8965A",
+            "taskIds": [
+              "m-root-1",
+              "t-impl-1"
+            ],
+            "status": "final"
+          }
+        ],
+        "hasMoreChat": false,
+        "feedEvents": [
+          {
+            "id": "fe-1",
+            "category": "webhook",
+            "source": "github",
+            "title": "check_run.completed",
+            "detail": "CI tests passed on keel/t-impl-1",
+            "ts": 1766500005000,
+            "taskId": "t-impl-1"
+          }
+        ]
+      }
+    },
+    {
+      "type": "hello_fail",
+      "error": "invalid pairing token"
+    },
+    {
+      "type": "state_snapshot",
+      "snapshot": {
+        "profileId": "personal-ade",
+        "agentState": "waiting_approval",
+        "statusText": "waiting on your approval",
+        "tasks": [
+          {
+            "id": "m-root-1",
+            "rootTaskId": "m-root-1",
+            "profileId": "personal-ade",
+            "title": "Refactor auth refresh flow",
+            "description": "Split implementation and review across isolated worktrees.",
+            "status": "running",
+            "assignedAgentId": "meta",
+            "adapterKind": "meta",
+            "lod0Summary": "2 child workers active",
+            "createdAt": 1766500000000,
+            "updatedAt": 1766500005000
+          },
+          {
+            "id": "t-impl-1",
+            "parentTaskId": "m-root-1",
+            "rootTaskId": "m-root-1",
+            "profileId": "personal-ade",
+            "title": "Implement token refresh",
+            "status": "waiting_approval",
+            "assignedAgentId": "worker-agy",
+            "adapterKind": "agy",
+            "workspaceRef": "keel/t-impl-1",
+            "lod0Summary": "awaiting approval for migration",
+            "createdAt": 1766500001000,
+            "updatedAt": 1766500006000
+          }
+        ],
+        "boardEntries": [
+          {
+            "id": "b-1",
+            "rootTaskId": "m-root-1",
+            "taskId": "t-impl-1",
+            "authorId": "worker-agy",
+            "authorKind": "agent",
+            "kind": "mention",
+            "mentions": [
+              "worker-pi"
+            ],
+            "text": "@worker-pi Refresh logic ready for review in keel/t-impl-1.",
+            "artifactRef": "commit:abc1234",
+            "createdAt": 1766500004000
+          }
+        ],
+        "approvals": [
+          {
+            "id": "apr-1",
+            "profileId": "personal-ade",
+            "taskId": "t-impl-1",
+            "agentId": "worker-agy",
+            "toolName": "shell_exec",
+            "actionSummary": "Run database migration against staging?",
+            "payloadPreview": "bun run db:migrate --env staging",
+            "status": "pending",
+            "createdAt": 1766500006000
+          }
+        ],
+        "chat": [
+          {
+            "id": "c-1",
+            "role": "user",
+            "text": "Fix token refresh with two workers.",
+            "source": "voice",
+            "ts": 1766500000000
+          },
+          {
+            "id": "c-2",
+            "role": "assistant",
+            "text": "On it. Spawned implementation and review workers under mission m-root-1.",
+            "source": "text",
+            "ts": 1766500002000,
+            "agentId": "meta",
+            "agentColor": "#E8965A",
+            "taskIds": [
+              "m-root-1",
+              "t-impl-1"
+            ],
+            "status": "final"
+          }
+        ],
+        "hasMoreChat": false,
+        "feedEvents": [
+          {
+            "id": "fe-1",
+            "category": "webhook",
+            "source": "github",
+            "title": "check_run.completed",
+            "detail": "CI tests passed on keel/t-impl-1",
+            "ts": 1766500005000,
+            "taskId": "t-impl-1"
+          }
+        ]
+      }
+    },
+    {
+      "type": "chat_delta",
+      "id": "c-3",
+      "delta": "Checking ",
+      "role": "assistant",
+      "agentId": "meta"
+    },
+    {
+      "type": "chat_final",
+      "entry": {
+        "id": "c-2",
+        "role": "assistant",
+        "text": "On it. Spawned implementation and review workers under mission m-root-1.",
+        "source": "text",
+        "ts": 1766500002000,
+        "agentId": "meta",
+        "agentColor": "#E8965A",
+        "taskIds": [
+          "m-root-1",
+          "t-impl-1"
+        ],
+        "status": "final"
+      }
+    },
+    {
+      "type": "agent_status",
+      "state": "dispatching",
+      "statusText": "dispatching 2 workers…",
+      "activeTasks": 2,
+      "pendingApprovals": 1
+    },
+    {
+      "type": "task_upsert",
+      "task": {
+        "id": "t-impl-1",
+        "parentTaskId": "m-root-1",
+        "rootTaskId": "m-root-1",
+        "profileId": "personal-ade",
+        "title": "Implement token refresh",
+        "status": "waiting_approval",
+        "assignedAgentId": "worker-agy",
+        "adapterKind": "agy",
+        "workspaceRef": "keel/t-impl-1",
+        "lod0Summary": "awaiting approval for migration",
+        "createdAt": 1766500001000,
+        "updatedAt": 1766500006000
+      }
+    },
+    {
+      "type": "task_detail",
+      "projection": {
+        "task": {
+          "id": "t-impl-1",
+          "parentTaskId": "m-root-1",
+          "rootTaskId": "m-root-1",
+          "profileId": "personal-ade",
+          "title": "Implement token refresh",
+          "status": "waiting_approval",
+          "assignedAgentId": "worker-agy",
+          "adapterKind": "agy",
+          "workspaceRef": "keel/t-impl-1",
+          "lod0Summary": "awaiting approval for migration",
+          "createdAt": 1766500001000,
+          "updatedAt": 1766500006000
+        },
+        "lod": 2,
+        "boardEntries": [
+          {
+            "id": "b-1",
+            "rootTaskId": "m-root-1",
+            "taskId": "t-impl-1",
+            "authorId": "worker-agy",
+            "authorKind": "agent",
+            "kind": "mention",
+            "mentions": [
+              "worker-pi"
+            ],
+            "text": "@worker-pi Refresh logic ready for review in keel/t-impl-1.",
+            "artifactRef": "commit:abc1234",
+            "createdAt": 1766500004000
+          }
+        ],
+        "diffSummary": "2 files changed, +48 -12",
+        "diffPatch": "--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1 +1 @@\n-old\n+new\n",
+        "logs": [
+          "Started agy worker (gemini-helium-low)",
+          "Waiting for approval apr-1"
+        ],
+        "pendingApprovals": [
+          {
+            "id": "apr-1",
+            "profileId": "personal-ade",
+            "taskId": "t-impl-1",
+            "agentId": "worker-agy",
+            "toolName": "shell_exec",
+            "actionSummary": "Run database migration against staging?",
+            "payloadPreview": "bun run db:migrate --env staging",
+            "status": "pending",
+            "createdAt": 1766500006000
+          }
+        ]
+      }
+    },
+    {
+      "type": "board_append",
+      "entry": {
+        "id": "b-1",
+        "rootTaskId": "m-root-1",
+        "taskId": "t-impl-1",
+        "authorId": "worker-agy",
+        "authorKind": "agent",
+        "kind": "mention",
+        "mentions": [
+          "worker-pi"
+        ],
+        "text": "@worker-pi Refresh logic ready for review in keel/t-impl-1.",
+        "artifactRef": "commit:abc1234",
+        "createdAt": 1766500004000
+      }
+    },
+    {
+      "type": "approval_upsert",
+      "approval": {
+        "id": "apr-1",
+        "profileId": "personal-ade",
+        "taskId": "t-impl-1",
+        "agentId": "worker-agy",
+        "toolName": "shell_exec",
+        "actionSummary": "Run database migration against staging?",
+        "payloadPreview": "bun run db:migrate --env staging",
+        "status": "pending",
+        "createdAt": 1766500006000
+      }
+    },
+    {
+      "type": "feed_append",
+      "event": {
+        "id": "fe-1",
+        "category": "webhook",
+        "source": "github",
+        "title": "check_run.completed",
+        "detail": "CI tests passed on keel/t-impl-1",
+        "ts": 1766500005000,
+        "taskId": "t-impl-1"
+      }
+    },
+    {
+      "type": "notification",
+      "level": "warning",
+      "title": "Approval needed",
+      "body": "worker-agy wants to run db:migrate",
+      "taskId": "t-impl-1",
+      "approvalId": "apr-1"
+    },
+    {
+      "type": "error",
+      "code": "BAD_COMMAND",
+      "message": "Invalid JSON frame"
+    },
+    {
+      "type": "history_page",
+      "entries": [
+        {
+          "id": "c-1",
+          "role": "user",
+          "text": "Fix token refresh with two workers.",
+          "source": "voice",
+          "ts": 1766500000000
+        }
+      ],
+      "hasMore": false
+    }
+  ],
+  "voiceClientFrames": [
+    {
+      "type": "hello",
+      "token": "keel-test-token-123",
+      "client": "android",
+      "mode": "vad"
+    },
+    {
+      "type": "ptt_start"
+    },
+    {
+      "type": "ptt_end"
+    },
+    {
+      "type": "interrupt"
+    },
+    {
+      "type": "playback_done"
+    }
+  ],
+  "voiceServerFrames": [
+    {
+      "type": "voice_hello_ok",
+      "stt": {
+        "ready": true,
+        "label": "parakeet-unified-en-0.6b"
+      },
+      "tts": {
+        "ready": true,
+        "label": "kokoro"
+      },
+      "vadReady": true
+    },
+    {
+      "type": "voice_hello_fail",
+      "error": "unauthorized"
+    },
+    {
+      "type": "voice_state",
+      "state": "listening"
+    },
+    {
+      "type": "vad",
+      "speaking": true
+    },
+    {
+      "type": "stt_partial",
+      "committed": "Fix token",
+      "tentative": "refresh"
+    },
+    {
+      "type": "stt_final",
+      "id": "u-1",
+      "text": "Fix token refresh"
+    },
+    {
+      "type": "tts_start",
+      "id": "a-1",
+      "rate": 24000
+    },
+    {
+      "type": "tts_end",
+      "id": "a-1",
+      "interrupted": false
+    },
+    {
+      "type": "voice_error",
+      "message": "stt unavailable"
+    }
+  ]
+}

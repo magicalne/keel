@@ -1,0 +1,19 @@
+{
+  "name": "@keel/profile-personal-ade",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@keel/core": "workspace:*",
+    "@keel/daemon": "workspace:*",
+    "@keel/protocol": "workspace:*",
+    "@keel/runtime-pi-durable": "workspace:*",
+    "@keel/workspace-worktree": "workspace:*",
+    "@keel/adapter-agy": "workspace:*",
+    "@keel/adapter-pi": "workspace:*",
+    "@keel/tools-builtin": "workspace:*"
+  }
+}

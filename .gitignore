@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.keel-tmp/
+.keel-worktrees/
+apps/android/.gradle/
+apps/android/**/build/
+apps/android/local.properties
+apps/android/e2e/screenshots/
+*.apk
+*.log
+.DS_Store

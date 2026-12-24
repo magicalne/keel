@@ -1,0 +1,27 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@keel/protocol": ["./packages/protocol/src/index.ts"],
+      "@keel/core": ["./packages/core/src/index.ts"],
+      "@keel/runtime-pi-durable": ["./packages/runtime-pi-durable/src/index.ts"],
+      "@keel/workspace-worktree": ["./packages/workspace-worktree/src/index.ts"],
+      "@keel/adapter-agy": ["./packages/adapter-agy/src/index.ts"],
+      "@keel/adapter-pi": ["./packages/adapter-pi/src/index.ts"],
+      "@keel/tools-builtin": ["./packages/tools-builtin/src/index.ts"],
+      "@keel/daemon": ["./packages/daemon/src/index.ts"],
+      "@keel/voice-sidecar": ["./packages/voice-sidecar/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "packages/*/test/**/*.ts",
+    "packages/*/scripts/**/*.ts",
+    "apps/cli/src/**/*.ts",
+    "apps/cli/test/**/*.ts",
+    "profiles/*/src/**/*.ts",
+    "profiles/*/test/**/*.ts",
+    "tests/**/*.ts"
+  ],
+  "exclude": ["node_modules", "**/node_modules", "**/dist", "apps/android"]
+}

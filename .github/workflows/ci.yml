@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cli-and-core:
+    name: CLI & Core (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: macos-latest
+            target: darwin-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Protocol codegen drift gate
+        run: |
+          bun run codegen:protocol
+          git diff --exit-code \
+            packages/protocol/golden/vectors.json \
+            apps/android/app/src/test/resources/golden/vectors.json \
+            apps/android/app/src/main/java/dev/keel/app/protocol/GeneratedProtocol.kt
+
+      - name: Core & integration unit tests
+        run: bun run test
+
+      - name: Voice sidecar tests
+        run: bun run test:voice
+
+      - name: Build standalone CLI binary
+        run: |
+          mkdir -p dist
+          bun build --compile apps/cli/src/index.ts --outfile "dist/keel-${{ matrix.target }}"
+
+      - name: Smoke test CLI binary
+        run: |
+          "./dist/keel-${{ matrix.target }}" --version
+          "./dist/keel-${{ matrix.target }}" --help
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: keel-cli-${{ matrix.target }}
+          path: dist/keel-${{ matrix.target }}
+          if-no-files-found: error
+
+  android:
+    name: Android Unit Tests & Debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android unit tests and assemble debug APK
+        working-directory: apps/android
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+
+      - name: Upload Android debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: keel-android-debug-apk
+          path: apps/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

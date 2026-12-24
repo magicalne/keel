@@ -1,0 +1,15 @@
+{
+  "name": "@keel/protocol",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./validators": "./src/validators.ts",
+    "./golden": "./src/golden.ts"
+  },
+  "scripts": {
+    "codegen": "bun run scripts/codegen-kotlin.ts"
+  }
+}

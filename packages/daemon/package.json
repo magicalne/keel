@@ -1,0 +1,23 @@
+{
+  "name": "@keel/daemon",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.11.0",
+    "@keel/core": "workspace:*",
+    "@keel/protocol": "workspace:*",
+    "@keel/runtime-pi-durable": "workspace:*",
+    "@keel/workspace-worktree": "workspace:*",
+    "@keel/adapter-agy": "workspace:*",
+    "@keel/adapter-pi": "workspace:*",
+    "@keel/tools-builtin": "workspace:*",
+    "ws": "^8.18.1"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1"
+  }
+}

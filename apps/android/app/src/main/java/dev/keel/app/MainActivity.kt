@@ -1,0 +1,404 @@
+package dev.keel.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import dev.keel.app.data.ConnectionsStore
+import dev.keel.app.data.KeelClient
+import dev.keel.app.data.PairLinkParser
+import dev.keel.app.data.SavedConnection
+import dev.keel.app.protocol.ClientCommandDto
+import dev.keel.app.ui.components.KeelFloatingDock
+import dev.keel.app.ui.components.KeelTab
+import dev.keel.app.ui.components.KeelTopBar
+import dev.keel.app.ui.components.SettingsSheet
+import dev.keel.app.ui.components.VoiceStageOverlay
+import dev.keel.app.ui.screens.FeedScreen
+import dev.keel.app.ui.screens.MissionWorkspaceScreen
+import dev.keel.app.ui.screens.NowScreen
+import dev.keel.app.ui.screens.PairingScreen
+import dev.keel.app.ui.screens.TalkScreen
+import dev.keel.app.ui.theme.KeelTheme
+import dev.keel.app.ui.theme.isDarkTheme
+import dev.keel.app.voice.VoiceController
+
+class MainActivity : ComponentActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    val store = ConnectionsStore(this)
+    setContent {
+      KeelAppRoot(store = store)
+    }
+  }
+}
+
+private enum class AppRoute {
+  HOME,
+  MISSION,
+  PAIRING,
+}
+
+@Composable
+private fun KeelAppRoot(store: ConnectionsStore) {
+  val context = LocalContext.current
+  var themeId by remember { mutableStateOf(store.loadThemeId()) }
+  var connections by remember { mutableStateOf(store.loadConnections()) }
+  var activeId by remember { mutableStateOf(store.activeConnectionId() ?: connections.firstOrNull()?.id) }
+  val activeConn = connections.firstOrNull { it.id == activeId }
+
+  var route by remember { mutableStateOf(if (activeConn == null) AppRoute.PAIRING else AppRoute.HOME) }
+  var activeTab by remember { mutableStateOf(KeelTab.NOW) }
+  var selectedRootTaskId by remember { mutableStateOf<String?>(null) }
+  var missionInitialSegment by remember { mutableStateOf("workers") }
+  var showSettings by remember { mutableStateOf(false) }
+  var textMode by remember { mutableStateOf(false) }
+  var voiceStageOpen by remember { mutableStateOf(false) }
+  var pairError by remember { mutableStateOf<String?>(null) }
+  var draft by remember { mutableStateOf("") }
+
+  val client = remember { KeelClient() }
+  val state by client.state.collectAsState()
+  val voiceController = remember {
+    VoiceController { transcript ->
+      client.send(ClientCommandDto.Chat(text = transcript, source = "voice"))
+    }
+  }
+  val voiceState by voiceController.ui.collectAsState()
+
+  val connectTo: (SavedConnection) -> Unit = { conn ->
+    val next = connections.filterNot { it.id == conn.id } + conn
+    connections = next
+    activeId = conn.id
+    store.saveConnections(next)
+    store.setActiveConnectionId(conn.id)
+    pairError = null
+    showSettings = false
+    route = AppRoute.HOME
+    client.connect(conn)
+  }
+
+  val openMission: (String, String?) -> Unit = { rootId, focusTaskId ->
+    selectedRootTaskId = rootId
+    missionInitialSegment = "workers"
+    val inspectId = focusTaskId ?: state.tasks.values.firstOrNull { it.parentTaskId == rootId }?.id ?: rootId
+    client.send(ClientCommandDto.TaskInspect(taskId = inspectId, lod = 2))
+    route = AppRoute.MISSION
+  }
+
+  val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+    val contents = result.contents ?: return@rememberLauncherForActivityResult
+    val parsed = PairLinkParser.parse(contents)
+    if (parsed != null) connectTo(parsed) else pairError = "Invalid Keel QR code"
+  }
+
+  val micPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (granted && activeConn != null) {
+      voiceStageOpen = true
+      voiceController.start(activeConn, mode = "vad")
+    }
+  }
+
+  LaunchedEffect(activeConn?.id) {
+    if (activeConn != null) client.connect(activeConn)
+  }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      voiceController.stop()
+      client.disconnect()
+    }
+  }
+
+  val systemDark = isSystemInDarkTheme()
+  val isDark = isDarkTheme(themeId, systemDark)
+  val view = LocalView.current
+  SideEffect {
+    val window = (view.context as? ComponentActivity)?.window ?: return@SideEffect
+    val insetsController = WindowCompat.getInsetsController(window, view)
+    insetsController.isAppearanceLightStatusBars = !isDark
+    insetsController.isAppearanceLightNavigationBars = !isDark
+  }
+
+  KeelTheme(themeId = themeId) {
+    val cs = MaterialTheme.colorScheme
+    val effects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    val spatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(cs.background),
+    ) {
+      AnimatedContent(
+        targetState = route,
+        transitionSpec = {
+          (fadeIn(effects) + scaleIn(initialScale = 0.97f, animationSpec = spatial)) togetherWith
+            fadeOut(effects)
+        },
+        modifier = Modifier.fillMaxSize(),
+        label = "rootRoute",
+      ) { currentRoute ->
+        when (currentRoute) {
+          AppRoute.PAIRING -> Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .statusBarsPadding()
+              .navigationBarsPadding(),
+          ) {
+            PairingScreen(
+              errorMessage = pairError,
+              onPastePairLink = { raw ->
+                val parsed = PairLinkParser.parse(raw)
+                if (parsed != null) connectTo(parsed) else pairError = "Expected http://<ip>:<port>/?pair=<token>"
+              },
+              onScanQr = {
+                qrLauncher.launch(ScanOptions().setPrompt("Scan Keel LAN pairing QR"))
+              },
+            )
+          }
+
+          AppRoute.MISSION -> {
+            val rootId = selectedRootTaskId
+            val rootTask = rootId?.let { state.tasks[it] } ?: state.tasks.values.firstOrNull { it.rootTaskId == rootId }
+            if (rootTask == null) {
+              LaunchedEffect(Unit) { route = AppRoute.HOME }
+            } else {
+              val workers = state.tasks.values.filter { it.rootTaskId == rootTask.rootTaskId && it.id != rootTask.id }
+                .sortedBy { it.createdAt }
+              val board = state.boardEntries.filter { it.rootTaskId == rootTask.rootTaskId }
+              val proj = state.inspectedTask?.takeIf { it.task.rootTaskId == rootTask.rootTaskId }
+              Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                MissionWorkspaceScreen(
+                  rootTask = rootTask,
+                  workers = workers,
+                  boardEntries = board,
+                  projection = proj,
+                  initialSegment = missionInitialSegment,
+                  onBack = { route = AppRoute.HOME },
+                  onSendMessage = { rId, toId, text ->
+                    client.send(ClientCommandDto.AgentMessage(rootTaskId = rId, toId = toId, text = text))
+                  },
+                  onCancelTask = { tid ->
+                    client.send(ClientCommandDto.TaskCancel(taskId = tid, reason = "cancelled from Android"))
+                  },
+                  onInspectChanges = { tid ->
+                    client.send(ClientCommandDto.TaskInspect(taskId = tid, lod = 2))
+                  },
+                )
+              }
+            }
+          }
+
+          AppRoute.HOME -> Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+              modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            ) {
+              KeelTopBar(
+                title = when (activeTab) {
+                  KeelTab.NOW -> "Keel"
+                  KeelTab.TALK -> "Talk"
+                  KeelTab.FEED -> "Feed"
+                },
+                machineName = state.machine,
+                linkStatus = state.linkStatus,
+                onOpenSettings = { showSettings = true },
+              )
+
+              AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = { fadeIn(effects) togetherWith fadeOut(effects) },
+                modifier = Modifier.weight(1f).fillMaxSize(),
+                label = "homeTab",
+              ) { tab ->
+                when (tab) {
+                  KeelTab.NOW -> NowScreen(
+                    state = state,
+                    onApprove = { id ->
+                      client.send(ClientCommandDto.ApprovalDecide(approvalId = id, decision = "approved"))
+                    },
+                    onDeny = { id ->
+                      client.send(ClientCommandDto.ApprovalDecide(approvalId = id, decision = "denied"))
+                    },
+                    onInspectMission = { rootId, focusId -> openMission(rootId, focusId) },
+                  )
+
+                  KeelTab.TALK -> TalkScreen(
+                    state = state,
+                    onOpenMission = { rootId -> openMission(rootId, null) },
+                  )
+
+                  KeelTab.FEED -> FeedScreen(
+                    events = state.feedEvents,
+                    onOpenTask = { tid ->
+                      val rootId = state.tasks[tid]?.rootTaskId ?: tid
+                      openMission(rootId, tid)
+                    },
+                  )
+                }
+              }
+            }
+
+            // Soft vertical scrim so scrolled cards melt smoothly behind the floating dock
+            Box(
+              modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(118.dp)
+                .background(
+                  Brush.verticalGradient(
+                    colors = listOf(
+                      Color.Transparent,
+                      cs.background.copy(alpha = 0.78f),
+                      cs.background,
+                    ),
+                  ),
+                ),
+            )
+
+            KeelFloatingDock(
+              activeTab = activeTab,
+              pendingDecisions = state.pendingApprovals.size,
+              textMode = textMode,
+              draft = draft,
+              onSelectTab = { activeTab = it },
+              onToggleTextMode = { textMode = it },
+              onDraftChange = { draft = it },
+              onSendText = {
+                val msg = draft.trim()
+                if (msg.isNotEmpty()) {
+                  draft = ""
+                  textMode = false
+                  client.send(ClientCommandDto.Chat(text = msg, source = "text"))
+                }
+              },
+              onStartVoice = {
+                if (activeConn != null) {
+                  val hasMic = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                  ) == PackageManager.PERMISSION_GRANTED
+                  if (hasMic) {
+                    voiceStageOpen = true
+                    voiceController.start(activeConn, mode = "vad")
+                  } else {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                  }
+                }
+              },
+              modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+          }
+        }
+      }
+
+      AnimatedVisibility(
+        visible = voiceStageOpen,
+        enter = fadeIn(effects) + scaleIn(initialScale = 0.94f, animationSpec = spatial),
+        exit = fadeOut(effects) + scaleOut(targetScale = 0.96f, animationSpec = spatial),
+      ) {
+        val topApr = state.pendingApprovals.firstOrNull()
+        VoiceStageOverlay(
+          voice = voiceState,
+          lastAssistantReply = state.chat.lastOrNull { it.role == "assistant" }?.text,
+          pendingApprovalSummary = topApr?.actionSummary,
+          onApproveQuick = {
+            if (topApr != null) {
+              client.send(ClientCommandDto.ApprovalDecide(approvalId = topApr.id, decision = "approved"))
+            }
+          },
+          onInterrupt = { voiceController.interrupt() },
+          onClose = {
+            voiceController.stop()
+            voiceStageOpen = false
+          },
+        )
+      }
+
+      if (showSettings) {
+        SettingsSheet(
+          selectedThemeId = themeId,
+          voiceReady = state.voiceReady,
+          connections = connections,
+          activeId = activeId,
+          onSelectTheme = { id ->
+            themeId = id
+            store.saveThemeId(id)
+          },
+          onSelectConnection = { connectTo(it) },
+          onUnpairConnection = { removed ->
+            val next = connections.filterNot { it.id == removed.id }
+            connections = next
+            store.saveConnections(next)
+            if (activeId == removed.id) {
+              activeId = next.firstOrNull()?.id
+              store.setActiveConnectionId(activeId)
+              if (activeId == null) {
+                client.disconnect()
+                showSettings = false
+                route = AppRoute.PAIRING
+              }
+            }
+          },
+          onAddConnection = {
+            showSettings = false
+            route = AppRoute.PAIRING
+          },
+          onDismiss = { showSettings = false },
+        )
+      }
+    }
+  }
+}

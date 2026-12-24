@@ -1,0 +1,21 @@
+{
+  "name": "@keel/voice-sidecar",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./sanitizer": "./src/sanitizer.ts"
+  },
+  "dependencies": {
+    "@keel/protocol": "workspace:*",
+    "ws": "^8.18.1"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1"
+  },
+  "optionalDependencies": {
+    "onnxruntime-node": "^1.21.0",
+    "transcribe-cpp": "0.2.2"
+  }
+}

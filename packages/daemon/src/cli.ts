@@ -1,0 +1,271 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { createModels } from "@earendil-works/pi-ai";
+import { AgyAgentAdapter, createAgyHeliumProvider } from "@keel/adapter-agy";
+import { PiAgentAdapter } from "@keel/adapter-pi";
+import { type AgentAdapter, createKeel } from "@keel/core";
+import { PiDurableRuntime } from "@keel/runtime-pi-durable";
+import {
+  createBuiltinTools,
+  createGenericWebhookSource,
+  createGitHubWebhookSource,
+} from "@keel/tools-builtin";
+import { GitWorktreeWorkspaceProvider } from "@keel/workspace-worktree";
+import { keelDir, loadOrCreateHostConfig } from "./config.ts";
+import { KeelDaemon } from "./daemon.ts";
+
+export interface StartPersonalDaemonOptions {
+  host?: string;
+  port?: number;
+  repoPath?: string;
+  dataDir?: string;
+  metaModel?: string;
+  voice?: boolean;
+}
+
+export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {}): Promise<{
+  daemon: KeelDaemon;
+  close: () => Promise<void>;
+}> {
+  const dir = opts.dataDir ?? keelDir();
+  mkdirSync(dir, { recursive: true });
+  const cfg = loadOrCreateHostConfig(dir);
+  const host = opts.host ?? "127.0.0.1";
+  const port = opts.port ?? 8790;
+  const repoPath = opts.repoPath ?? process.cwd();
+
+  const models = createModels();
+  const agyModel = createAgyHeliumProvider({
+    modelId: opts.metaModel ?? "gemini-helium-low",
+    cwd: repoPath,
+  });
+  models.setProvider(agyModel.provider);
+
+  const keelRef: { current?: ReturnType<typeof createKeel> } = {};
+  const runtime = new PiDurableRuntime({
+    storage: "sqlite",
+    sqlitePath: join(dir, "durable.sqlite"),
+    models,
+    defaultModel: agyModel.modelRef,
+    defaultThinkingLevel: "off",
+    systemPrompt:
+      "You are Keel, a calm, concise multi-agent coordinator. Respond in crisp plain prose (LOD 0). Delegate long work asynchronously via task_spawn with isolated git worktrees to 'agy' or 'pi' workers. Never poll; rely on event wakeups.",
+    beforeToolHooks: [
+      async (call) => {
+        const keel = keelRef.current;
+        if (!keel) return { action: "allow" };
+        const decision = keel.policy.evaluate({
+          profileId: keel.profileId,
+          toolName: call.toolName,
+          args: call.args,
+        });
+        if (decision.action === "deny") return { action: "deny", reason: decision.reason };
+        if (decision.action !== "require_approval") return { action: "allow" };
+        if (!call.signalValue) {
+          const apr =
+            keel.approvals.get(`apr-${call.callId}`) ??
+            keel.approvals.request({
+              id: `apr-${call.callId}`,
+              profileId: keel.profileId,
+              agentId: "meta",
+              toolName: call.toolName,
+              actionSummary: decision.reason,
+              payloadPreview: JSON.stringify(call.args),
+            });
+          return { action: "sleep", signalKey: `approval:${apr.id}` };
+        }
+        const sig = call.signalValue as { decision?: string };
+        return sig.decision === "approved"
+          ? { action: "allow" }
+          : { action: "deny", reason: "Denied by operator" };
+      },
+    ],
+  });
+
+  const adapters: AgentAdapter[] = [new AgyAgentAdapter(), new PiAgentAdapter()];
+  const keel = createKeel({
+    profileId: "personal-ade",
+    profileName: "Personal ADE",
+    sqlitePath: join(dir, "keel.sqlite"),
+    runtime,
+    adapters,
+    workspaces: [new GitWorktreeWorkspaceProvider()],
+    sources: [createGitHubWebhookSource(), createGenericWebhookSource()],
+    secrets: {
+      ...(process.env.GITHUB_WEBHOOK_SECRET
+        ? { GITHUB_WEBHOOK_SECRET: process.env.GITHUB_WEBHOOK_SECRET }
+        : {}),
+      ...(process.env.GENERIC_WEBHOOK_SECRET
+        ? { GENERIC_WEBHOOK_SECRET: process.env.GENERIC_WEBHOOK_SECRET }
+        : {}),
+    },
+    policyRules: [
+      {
+        id: "cancel-requires-nothing",
+        toolName: "task_cancel",
+        action: "allow",
+        reason: "safe cancellation",
+      },
+    ],
+  });
+  keelRef.current = keel;
+
+  const activeHandles = new Map<string, { adapter: AgentAdapter; handleId: string }>();
+  const builtin = createBuiltinTools({
+    keel,
+    defaultRepoPath: repoPath,
+    onSpawnWorker: async (w) => {
+      const adapter = keel.getAdapter(w.adapterKind);
+      if (!adapter) {
+        keel.tasks.transition(w.taskId, "failed", {
+          lod0Summary: `adapter '${w.adapterKind}' not available`,
+        });
+        return;
+      }
+      const handle = await adapter.spawn({
+        taskId: w.taskId,
+        rootTaskId: w.rootTaskId,
+        cwd: w.cwd,
+        prompt: w.prompt,
+        model: w.model,
+        onEvent: (ev) => {
+          if (ev.type === "tool_activity") {
+            keel.tasks.transition(w.taskId, "running", {
+              lod0Summary: `${ev.phase === "start" ? "running" : "finished"} ${ev.toolName}`,
+            });
+          } else if (ev.type === "final") {
+            keel.board.post({
+              profileId: keel.profileId,
+              rootTaskId: w.rootTaskId,
+              taskId: w.taskId,
+              authorId: `worker-${w.adapterKind}`,
+              authorKind: "agent",
+              kind: "finding",
+              text: ev.text.slice(0, 1000) || "(completed with no text output)",
+            });
+            keel.tasks.transition(w.taskId, "done", {
+              lod0Summary: ev.text.slice(0, 80).replace(/\s+/g, " ") || "done",
+            });
+          } else if (ev.type === "error") {
+            keel.tasks.transition(w.taskId, "failed", { lod0Summary: ev.message.slice(0, 80) });
+          }
+        },
+        onApprovalRequest: async (req) => {
+          const apr = keel.approvals.request({
+            profileId: keel.profileId,
+            taskId: w.taskId,
+            agentId: `worker-${w.adapterKind}`,
+            toolName: req.toolName,
+            actionSummary: req.actionSummary,
+            payloadPreview: req.payloadPreview,
+          });
+          keel.tasks.transition(w.taskId, "waiting_approval", {
+            lod0Summary: `awaiting approval: ${req.actionSummary.slice(0, 48)}`,
+          });
+          const decided = await keel.approvals.waitForDecision(apr.id);
+          const latest = keel.tasks.get(w.taskId);
+          if (
+            latest &&
+            latest.status !== "done" &&
+            latest.status !== "failed" &&
+            latest.status !== "cancelled"
+          ) {
+            keel.tasks.transition(w.taskId, "running", {
+              lod0Summary: `approval ${decided.status}`,
+            });
+          }
+          return { approved: decided.status === "approved", note: decided.decisionNote };
+        },
+      });
+      activeHandles.set(w.taskId, { adapter, handleId: handle.handleId });
+    },
+  });
+
+  keel.tasks.onCancel(async (task) => {
+    const entry = activeHandles.get(task.id);
+    if (entry) {
+      await entry.adapter.terminate(entry.handleId);
+      activeHandles.delete(task.id);
+    }
+  });
+
+  for (const tool of builtin.tools) keel.registerTool(tool);
+  runtime.setTools(keel.listTools(), () => keel.createToolContext("meta"));
+  await keel.start();
+
+  let voiceChild: ChildProcess | undefined;
+  let voiceUrl: string | undefined;
+  let voiceReady = false;
+  if (opts.voice) {
+    const sidecarEntry = join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../voice-sidecar/src/server-cli.ts",
+    );
+    voiceChild = spawn(process.execPath, [sidecarEntry], {
+      env: { ...process.env, KEEL_VOICE_TOKEN: cfg.token },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const rl = createInterface({ input: voiceChild.stdout!, terminal: false });
+    rl.on("line", (line) => {
+      try {
+        const msg = JSON.parse(line) as { ev?: string; url?: string };
+        if (msg.ev === "ready" && msg.url) {
+          voiceUrl = msg.url;
+          voiceReady = true;
+          console.log(`Voice sidecar ready at ${msg.url}`);
+        }
+      } catch {
+        // ignore non-JSON log lines
+      }
+    });
+  }
+
+  const daemon = new KeelDaemon({
+    keel,
+    token: cfg.token,
+    machine: cfg.machine,
+    workspaceRefs: builtin.workspaceRefs,
+    dataDir: dir,
+    voice: {
+      url: () => voiceUrl,
+      ready: () => voiceReady,
+    },
+  });
+  const pair = await daemon.listen(port, host);
+  console.log(`Keel daemon listening on http://${host}:${pair.port} (profile=${keel.profileId})`);
+  console.log(`Pair URL: ${pair.urls[0]}`);
+
+  return {
+    daemon,
+    close: async () => {
+      voiceChild?.kill("SIGTERM");
+      for (const h of activeHandles.values()) {
+        await h.adapter.terminate(h.handleId);
+      }
+      await daemon.close();
+      await keel.stop();
+    },
+  };
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  const flag = (name: string) => {
+    const idx = args.indexOf(name);
+    return idx !== -1 ? args[idx + 1] : undefined;
+  };
+  const { close } = await startPersonalDaemon({
+    host: flag("--host") ?? "127.0.0.1",
+    port: Number(flag("--port") ?? 8790),
+    repoPath: flag("--repo") ?? process.cwd(),
+    voice: args.includes("--voice"),
+  });
+  const shutdown = () => {
+    void close().then(() => process.exit(0));
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}

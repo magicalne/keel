@@ -1,0 +1,51 @@
+package dev.keel.app
+
+import dev.keel.app.data.KeelStateReducer
+import dev.keel.app.data.KeelUiState
+import dev.keel.app.protocol.GoldenVectorsDto
+import dev.keel.app.protocol.ServerProjectionEventDto
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProtocolGoldenTest {
+  private val json = Json {
+    ignoreUnknownKeys = false
+    classDiscriminator = "type"
+  }
+
+  @Test
+  fun goldenVectorsRoundTripCleanly() {
+    val raw = javaClass.classLoader!!.getResource("golden/vectors.json")!!.readText()
+    val decoded = json.decodeFromString<GoldenVectorsDto>(raw)
+    assertEquals(1, decoded.schemaVersion)
+    assertTrue(decoded.clientCommands.size >= 10)
+    assertTrue(decoded.serverEvents.size >= 10)
+    assertTrue(decoded.voiceClientFrames.size >= 5)
+    assertTrue(decoded.voiceServerFrames.size >= 8)
+
+    val reencoded = json.encodeToString(decoded)
+    val again = json.decodeFromString<GoldenVectorsDto>(reencoded)
+    assertEquals(decoded, again)
+  }
+
+  @Test
+  fun reducerReconcilesSnapshotWithoutDuplicates() {
+    val raw = javaClass.classLoader!!.getResource("golden/vectors.json")!!.readText()
+    val decoded = json.decodeFromString<GoldenVectorsDto>(raw)
+    val helloOk = decoded.serverEvents.first { it is ServerProjectionEventDto.HelloOk } as ServerProjectionEventDto.HelloOk
+
+    val s1 = KeelStateReducer.reduce(KeelUiState(), helloOk)
+    assertEquals(2, s1.tasks.size)
+    assertEquals(1, s1.pendingApprovals.size)
+    assertEquals(2, s1.chat.size)
+
+    // Replaying snapshot after reconnect must not duplicate chat entries or tasks.
+    val s2 = KeelStateReducer.reduce(s1, helloOk)
+    assertEquals(s1.chat.size, s2.chat.size)
+    assertEquals(s1.tasks.size, s2.tasks.size)
+    assertEquals(s1.pendingApprovals.size, s2.pendingApprovals.size)
+  }
+}

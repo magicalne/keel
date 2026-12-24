@@ -1,0 +1,487 @@
+/**
+ * KeelDaemon — LAN-only HTTP + WebSocket + Webhook host around KeelInstance.
+ *
+ * Security posture (v1):
+ *   - Default bind: 127.0.0.1 (explicit `--host 0.0.0.0` for LAN).
+ *   - Constant-time bearer pairing token for WS /ws, WS /voice, GET /api/pair (non-loopback).
+ *   - POST /hooks/:source verifies HMAC signature and persists to SQLite BEFORE returning 200.
+ */
+
+import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { KeelInstance, WorkspaceRef } from "@keel/core";
+import { type PairInfo, type ServerProjectionEvent, parseClientCommand } from "@keel/protocol";
+import { WebSocket, WebSocketServer } from "ws";
+import { buildPairInfo, tokensMatch, writePairFile } from "./config.ts";
+
+export interface VoiceUpstreamConfig {
+  url: () => string | undefined;
+  ready: () => boolean;
+}
+
+export interface KeelDaemonOptions {
+  keel: KeelInstance;
+  token: string;
+  machine: string;
+  version?: string;
+  workspaceRefs?: Map<string, WorkspaceRef>;
+  voice?: VoiceUpstreamConfig;
+  writePairJson?: boolean;
+  dataDir?: string;
+  /** Optional custom handler for `chat` (e.g. scripted daemon tests/E2E). */
+  onChat?: (text: string, source: "text" | "voice", targetTaskId?: string) => Promise<void>;
+}
+
+interface AuthedSocket extends WebSocket {
+  authed?: boolean;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+function readRawBody(req: IncomingMessage, maxBytes = 10 * 1024 * 1024): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > maxBytes) {
+        reject(new Error("request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function isLoopback(addr: string | undefined): boolean {
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+}
+
+function isLoopbackHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return false;
+  const normalized = hostHeader.trim().toLowerCase();
+  if (normalized === "localhost" || normalized === "127.0.0.1" || normalized === "[::1]") {
+    return true;
+  }
+  return /^(localhost|127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(normalized);
+}
+
+function parsePathname(rawUrl: string | undefined): string | null {
+  try {
+    return new URL(rawUrl ?? "/", "http://local").pathname;
+  } catch {
+    return null;
+  }
+}
+
+export class KeelDaemon {
+  private server?: Server;
+  private controlWss?: WebSocketServer;
+  private voiceWss?: WebSocketServer;
+  private unsubProjections?: () => void;
+  private readonly clients = new Set<AuthedSocket>();
+  private pairInfo?: PairInfo;
+  private boundHost = "127.0.0.1";
+  private boundPort = 0;
+
+  constructor(private readonly opts: KeelDaemonOptions) {}
+
+  getPairInfo(): PairInfo | undefined {
+    return this.pairInfo;
+  }
+
+  address(): { host: string; port: number } {
+    return { host: this.boundHost, port: this.boundPort };
+  }
+
+  async listen(port = 8790, host = "127.0.0.1"): Promise<PairInfo> {
+    this.unsubProjections = this.opts.keel.subscribeProjections((ev) => this.broadcast(ev));
+
+    const server = createServer((req, res) => {
+      void this.handleHttp(req, res).catch((err) => {
+        if (!res.headersSent) {
+          sendJson(res, 500, { ok: false, error: String((err as Error)?.message ?? err) });
+        }
+      });
+    });
+
+    const controlWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+    const voiceWss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
+
+    server.on("upgrade", (req, socket, head) => {
+      const path = parsePathname(req.url);
+      if (path === "/ws") {
+        controlWss.handleUpgrade(req, socket, head, (ws) => this.handleControlSocket(ws));
+      } else if (path === "/voice") {
+        voiceWss.handleUpgrade(req, socket, head, (ws) => this.handleVoiceProxy(ws));
+      } else {
+        socket.destroy();
+      }
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, () => resolve());
+    });
+
+    const addr = server.address() as AddressInfo;
+    this.boundHost = host;
+    this.boundPort = addr.port;
+    this.server = server;
+    this.controlWss = controlWss;
+    this.voiceWss = voiceWss;
+
+    this.pairInfo = buildPairInfo({
+      machine: this.opts.machine,
+      host,
+      port: addr.port,
+      token: this.opts.token,
+      profileId: this.opts.keel.profileId,
+    });
+    if (this.opts.writePairJson !== false) {
+      writePairFile(this.pairInfo, this.opts.dataDir);
+    }
+    return this.pairInfo;
+  }
+
+  async close(): Promise<void> {
+    this.unsubProjections?.();
+    for (const ws of this.clients) {
+      ws.close();
+    }
+    this.clients.clear();
+    this.controlWss?.close();
+    this.voiceWss?.close();
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = undefined;
+    }
+  }
+
+  broadcast(event: ServerProjectionEvent): void {
+    const line = JSON.stringify(event);
+    for (const ws of this.clients) {
+      if (ws.authed && ws.readyState === WebSocket.OPEN) {
+        ws.send(line);
+      }
+    }
+  }
+
+  private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const method = req.method ?? "GET";
+    const path = parsePathname(req.url);
+    if (!path) {
+      sendJson(res, 400, { ok: false, error: "invalid request URL" });
+      return;
+    }
+
+    if (method === "GET" && path === "/api/health") {
+      const activeTasks = this.opts.keel.tasks.list({
+        profileId: this.opts.keel.profileId,
+        activeOnly: true,
+      }).length;
+      const pendingApprovals = this.opts.keel.approvals.listPending(
+        this.opts.keel.profileId,
+      ).length;
+      sendJson(res, 200, {
+        ok: true,
+        profileId: this.opts.keel.profileId,
+        machine: this.opts.machine,
+        version: this.opts.version ?? "0.1.0",
+        activeTasks,
+        pendingApprovals,
+        voiceReady: this.opts.voice?.ready() ?? false,
+      });
+      return;
+    }
+
+    if (method === "GET" && path === "/api/pair") {
+      const auth = req.headers.authorization?.replace(/^Bearer\s+/i, "");
+      const localCaller =
+        isLoopback(req.socket.remoteAddress) && isLoopbackHostHeader(req.headers.host);
+      if (!localCaller && !tokensMatch(auth, this.opts.token)) {
+        sendJson(res, 401, { ok: false, error: "unauthorized" });
+        return;
+      }
+      sendJson(res, 200, { ok: true, pair: this.pairInfo });
+      return;
+    }
+
+    if (method === "POST" && path.startsWith("/hooks/")) {
+      const source = path.slice("/hooks/".length).trim();
+      if (!this.opts.keel.kernel.hasSource(source)) {
+        sendJson(res, 404, { accepted: false, error: `unknown event source '${source}'` });
+        return;
+      }
+      const rawBody = await readRawBody(req);
+      const headers: Record<string, string | undefined> = {};
+      for (const [k, v] of Object.entries(req.headers)) {
+        headers[k] = Array.isArray(v) ? v[0] : v;
+      }
+      // Persist synchronously BEFORE returning 200.
+      const result = this.opts.keel.ingestWebhook(source, headers, rawBody);
+      sendJson(res, result.statusCode, {
+        accepted: result.accepted,
+        ...(result.duplicate !== undefined ? { duplicate: result.duplicate } : {}),
+        ...(result.eventId ? { eventId: result.eventId } : {}),
+        ...(result.error ? { error: result.error } : {}),
+      });
+      return;
+    }
+
+    if (method === "POST" && path === "/api/voice") {
+      const auth = req.headers.authorization?.replace(/^Bearer\s+/i, "");
+      if (!tokensMatch(auth, this.opts.token)) {
+        sendJson(res, 401, { ok: false, error: "unauthorized" });
+        return;
+      }
+      const upstream = this.opts.voice?.url();
+      if (!upstream) {
+        sendJson(res, 503, { ok: false, error: "voice sidecar not running" });
+        return;
+      }
+      const MAX_VOICE_BYTES = 10 * 1024 * 1024;
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      for await (const c of req) {
+        const buf = c as Buffer;
+        totalBytes += buf.length;
+        if (totalBytes > MAX_VOICE_BYTES) {
+          sendJson(res, 413, { ok: false, error: "audio payload too large" });
+          return;
+        }
+        chunks.push(buf);
+      }
+      const resp = await fetch(`${upstream}/transcribe`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${this.opts.token}`,
+          "content-type": String(req.headers["content-type"] ?? "audio/wav"),
+        },
+        body: Buffer.concat(chunks),
+      });
+      const text = await resp.text();
+      res.writeHead(resp.status, { "content-type": "application/json" });
+      res.end(text);
+      return;
+    }
+
+    sendJson(res, 404, { ok: false, error: "not found" });
+  }
+
+  private handleControlSocket(ws: AuthedSocket): void {
+    this.clients.add(ws);
+    ws.on("close", () => this.clients.delete(ws));
+    ws.on("message", (data: Buffer) => {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(data.toString("utf8"));
+      } catch {
+        this.sendEvent(ws, { type: "error", code: "INVALID_JSON", message: "invalid JSON frame" });
+        return;
+      }
+      const parsed = parseClientCommand(raw);
+      if (!parsed.ok) {
+        this.sendEvent(ws, { type: "error", code: "BAD_COMMAND", message: parsed.error });
+        return;
+      }
+      const cmd = parsed.value;
+      if (cmd.type === "hello") {
+        if (!tokensMatch(cmd.token, this.opts.token)) {
+          this.sendEvent(ws, { type: "hello_fail", error: "invalid pairing token" });
+          ws.close(4001, "unauthorized");
+          return;
+        }
+        ws.authed = true;
+        this.sendEvent(ws, {
+          type: "hello_ok",
+          profileId: this.opts.keel.profileId,
+          machine: this.opts.machine,
+          version: this.opts.version ?? "0.1.0",
+          voiceReady: this.opts.voice?.ready() ?? false,
+          snapshot: this.opts.keel.projections.buildSnapshot(this.opts.keel.profileId),
+        });
+        return;
+      }
+
+      if (!ws.authed) {
+        this.sendEvent(ws, { type: "error", code: "UNAUTHORIZED", message: "send hello first" });
+        return;
+      }
+
+      void this.dispatchCommand(ws, cmd).catch((err) => {
+        this.sendEvent(ws, {
+          type: "error",
+          code: "COMMAND_FAILED",
+          message: String((err as Error)?.message ?? err),
+        });
+      });
+    });
+  }
+
+  private async dispatchCommand(
+    ws: AuthedSocket,
+    cmd: Extract<ReturnType<typeof parseClientCommand>, { ok: true }>["value"],
+  ): Promise<void> {
+    switch (cmd.type) {
+      case "chat":
+        if (this.opts.onChat) {
+          await this.opts.onChat(cmd.text, cmd.source, cmd.targetTaskId);
+        } else {
+          await this.opts.keel.submitUserMessage(cmd.text, cmd.source);
+        }
+        break;
+      case "abort":
+        if (this.opts.keel.runtime) {
+          await this.opts.keel.runtime.abort(this.opts.keel.metaSessionId);
+        }
+        break;
+      case "task_inspect": {
+        const proj = this.opts.keel.buildTaskProjection(cmd.taskId, cmd.lod);
+        if (!proj) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "NOT_FOUND",
+            message: `task not found: ${cmd.taskId}`,
+          });
+          return;
+        }
+        if (cmd.lod >= 1 && this.opts.workspaceRefs?.has(cmd.taskId)) {
+          const ref = this.opts.workspaceRefs.get(cmd.taskId)!;
+          const provider = this.opts.keel.getWorkspaceProvider(ref.kind);
+          if (provider?.diff) {
+            try {
+              const d = await provider.diff(ref);
+              proj.diffSummary = d.summary;
+              if (cmd.lod === 2) proj.diffPatch = d.patch;
+            } catch {
+              // ignore diff failure if worktree already removed
+            }
+          }
+        }
+        this.sendEvent(ws, { type: "task_detail", projection: proj });
+        break;
+      }
+      case "task_cancel":
+        await this.opts.keel.tasks.cancelTree(cmd.taskId, cmd.reason ?? "cancelled by client");
+        break;
+      case "agent_message":
+        this.opts.keel.board.sendDirectMessage({
+          profileId: this.opts.keel.profileId,
+          rootTaskId: cmd.rootTaskId,
+          fromId: "human",
+          fromKind: "human",
+          toId: cmd.toId,
+          text: cmd.text,
+        });
+        break;
+      case "approval_decide":
+        await this.opts.keel.decideApproval(cmd.approvalId, cmd.decision, "human", cmd.note);
+        break;
+      case "board_post":
+        this.opts.keel.postBoard({
+          rootTaskId: cmd.rootTaskId,
+          taskId: cmd.taskId,
+          kind: cmd.kind,
+          text: cmd.text,
+          mentions: cmd.mentions,
+        });
+        break;
+      case "history_page": {
+        const page = this.opts.keel.store.listChatEntries(this.opts.keel.profileId, {
+          before: cmd.before,
+          limit: cmd.limit,
+        });
+        this.sendEvent(ws, { type: "history_page", entries: page.entries, hasMore: page.hasMore });
+        break;
+      }
+      case "model_set":
+        if (this.opts.keel.runtime) {
+          await this.opts.keel.runtime.configure(this.opts.keel.metaSessionId, {
+            model: { provider: cmd.provider, modelId: cmd.modelId },
+            thinkingLevel: cmd.thinkingLevel,
+          });
+        }
+        break;
+      case "profile_switch":
+        if (cmd.profileId !== this.opts.keel.profileId) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "UNKNOWN_PROFILE",
+            message: `profile '${cmd.profileId}' is not hosted by this daemon`,
+          });
+          return;
+        }
+        this.sendEvent(ws, {
+          type: "state_snapshot",
+          snapshot: this.opts.keel.projections.buildSnapshot(this.opts.keel.profileId),
+        });
+        break;
+      default:
+        break;
+    }
+  }
+
+  private handleVoiceProxy(clientWs: WebSocket): void {
+    const upstreamUrl = this.opts.voice?.url();
+    if (!upstreamUrl) {
+      clientWs.send(
+        JSON.stringify({ type: "voice_hello_fail", error: "voice sidecar not running" }),
+      );
+      clientWs.close(1013, "voice unavailable");
+      return;
+    }
+    const wsUrl = `${upstreamUrl.replace(/^http/, "ws")}/voice`;
+    const upstream = new WebSocket(wsUrl);
+    const queued: Array<{ data: Buffer | string; isBinary: boolean }> = [];
+
+    upstream.on("open", () => {
+      while (queued.length > 0) {
+        const item = queued.shift()!;
+        upstream.send(item.data, { binary: item.isBinary });
+      }
+    });
+
+    clientWs.on("message", (data: Buffer, isBinary: boolean) => {
+      if (upstream.readyState === WebSocket.OPEN) {
+        upstream.send(data, { binary: isBinary });
+      } else if (upstream.readyState === WebSocket.CONNECTING && queued.length < 64) {
+        queued.push({ data, isBinary });
+      }
+    });
+
+    upstream.on("message", (data: Buffer, isBinary: boolean) => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(data, { binary: isBinary });
+      }
+    });
+
+    upstream.on("close", () => clientWs.close());
+    upstream.on("error", () => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(
+          JSON.stringify({ type: "voice_error", message: "voice sidecar disconnected" }),
+        );
+      }
+      clientWs.close();
+    });
+    clientWs.on("error", () => upstream.close());
+    clientWs.on("close", () => upstream.close());
+  }
+
+  private sendEvent(ws: WebSocket, ev: ServerProjectionEvent): void {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(ev));
+    }
+  }
+}

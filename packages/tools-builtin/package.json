@@ -1,0 +1,13 @@
+{
+  "name": "@keel/tools-builtin",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@keel/core": "workspace:*",
+    "@keel/protocol": "workspace:*"
+  }
+}

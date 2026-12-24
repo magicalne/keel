@@ -1,0 +1,13 @@
+{
+  "name": "@keel/adapter-agy",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.11.0",
+    "@keel/core": "workspace:*"
+  }
+}

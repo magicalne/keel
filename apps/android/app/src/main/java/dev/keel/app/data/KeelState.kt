@@ -1,0 +1,150 @@
+package dev.keel.app.data
+
+import dev.keel.app.protocol.ApprovalRequestDto
+import dev.keel.app.protocol.BoardEntryDto
+import dev.keel.app.protocol.ChatEntryDto
+import dev.keel.app.protocol.FeedEventDto
+import dev.keel.app.protocol.ServerProjectionEventDto
+import dev.keel.app.protocol.StateSnapshotDto
+import dev.keel.app.protocol.TaskCardProjectionDto
+import dev.keel.app.protocol.TaskRecordDto
+
+enum class LinkStatus {
+  DISCONNECTED,
+  CONNECTING,
+  CONNECTED,
+  ERROR,
+}
+
+data class KeelUiState(
+  val linkStatus: LinkStatus = LinkStatus.DISCONNECTED,
+  val linkError: String? = null,
+  val profileId: String = "personal-ade",
+  val machine: String = "LAN",
+  val voiceReady: Boolean = false,
+  val agentState: String = "idle",
+  val statusText: String = "",
+  val tasks: Map<String, TaskRecordDto> = emptyMap(),
+  val boardEntries: List<BoardEntryDto> = emptyList(),
+  val approvals: Map<String, ApprovalRequestDto> = emptyMap(),
+  val chat: List<ChatEntryDto> = emptyList(),
+  val feedEvents: List<FeedEventDto> = emptyList(),
+  val streamingDeltas: Map<String, String> = emptyMap(),
+  val inspectedTask: TaskCardProjectionDto? = null,
+  val lastNotice: String? = null,
+) {
+  val activeTaskCount: Int
+    get() = tasks.values.count {
+      it.status != "done" && it.status != "failed" && it.status != "cancelled"
+    }
+
+  val pendingApprovals: List<ApprovalRequestDto>
+    get() = approvals.values.filter { it.status == "pending" }.sortedBy { it.createdAt }
+}
+
+/**
+ * Pure state reducer — guarantees snapshot reconciliation produces zero
+ * duplicate chat entries, tasks, or stale approvals across daemon restarts.
+ */
+object KeelStateReducer {
+  fun applySnapshot(prev: KeelUiState, snapshot: StateSnapshotDto): KeelUiState {
+    val dedupedChat = LinkedHashMap<String, ChatEntryDto>()
+    for (entry in snapshot.chat) {
+      dedupedChat[entry.id] = entry
+    }
+    return prev.copy(
+      profileId = snapshot.profileId,
+      agentState = snapshot.agentState,
+      statusText = snapshot.statusText,
+      tasks = snapshot.tasks.associateBy { it.id },
+      boardEntries = snapshot.boardEntries.distinctBy { it.id },
+      approvals = snapshot.approvals.filter { it.status == "pending" }.associateBy { it.id },
+      chat = dedupedChat.values.toList(),
+      feedEvents = snapshot.feedEvents.distinctBy { it.id }.sortedByDescending { it.ts },
+      streamingDeltas = emptyMap(),
+    )
+  }
+
+  fun reduce(prev: KeelUiState, event: ServerProjectionEventDto): KeelUiState = when (event) {
+    is ServerProjectionEventDto.HelloOk -> applySnapshot(
+      prev.copy(
+        linkStatus = LinkStatus.CONNECTED,
+        linkError = null,
+        machine = event.machine,
+        voiceReady = event.voiceReady,
+      ),
+      event.snapshot,
+    )
+
+    is ServerProjectionEventDto.HelloFail -> prev.copy(
+      linkStatus = LinkStatus.ERROR,
+      linkError = event.error,
+    )
+
+    is ServerProjectionEventDto.StateSnapshotEvent -> applySnapshot(prev, event.snapshot)
+
+    is ServerProjectionEventDto.AgentStatus -> prev.copy(
+      agentState = event.state,
+      statusText = event.statusText,
+    )
+
+    is ServerProjectionEventDto.ChatDelta -> {
+      val next = prev.streamingDeltas.toMutableMap()
+      next[event.id] = (next[event.id] ?: "") + event.delta
+      prev.copy(streamingDeltas = next)
+    }
+
+    is ServerProjectionEventDto.ChatFinal -> {
+      val nextChat = prev.chat.toMutableList()
+      val existingIdx = nextChat.indexOfFirst { it.id == event.entry.id }
+      if (existingIdx >= 0) nextChat[existingIdx] = event.entry else nextChat.add(event.entry)
+      prev.copy(chat = nextChat, streamingDeltas = emptyMap())
+    }
+
+    is ServerProjectionEventDto.TaskUpsert -> {
+      val nextTasks = prev.tasks.toMutableMap()
+      nextTasks[event.task.id] = event.task
+      val updatedInspect = if (prev.inspectedTask?.task?.id == event.task.id) {
+        prev.inspectedTask.copy(task = event.task)
+      } else {
+        prev.inspectedTask
+      }
+      prev.copy(tasks = nextTasks, inspectedTask = updatedInspect)
+    }
+
+    is ServerProjectionEventDto.TaskDetail -> prev.copy(inspectedTask = event.projection)
+
+    is ServerProjectionEventDto.BoardAppend -> {
+      if (prev.boardEntries.any { it.id == event.entry.id }) prev
+      else prev.copy(boardEntries = prev.boardEntries + event.entry)
+    }
+
+    is ServerProjectionEventDto.ApprovalUpsert -> {
+      val next = prev.approvals.toMutableMap()
+      if (event.approval.status == "pending") {
+        next[event.approval.id] = event.approval
+      } else {
+        next.remove(event.approval.id)
+      }
+      prev.copy(approvals = next)
+    }
+
+    is ServerProjectionEventDto.FeedAppend -> {
+      val filtered = prev.feedEvents.filterNot { it.id == event.event.id }
+      prev.copy(feedEvents = (listOf(event.event) + filtered).take(80))
+    }
+
+    is ServerProjectionEventDto.Notification -> prev.copy(
+      lastNotice = "${event.title}: ${event.body}",
+    )
+
+    is ServerProjectionEventDto.Error -> prev.copy(lastNotice = event.message)
+
+    is ServerProjectionEventDto.HistoryPage -> {
+      val merged = LinkedHashMap<String, ChatEntryDto>()
+      for (e in event.entries) merged[e.id] = e
+      for (e in prev.chat) merged[e.id] = e
+      prev.copy(chat = merged.values.toList())
+    }
+  }
+}

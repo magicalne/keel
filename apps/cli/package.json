@@ -1,0 +1,23 @@
+{
+  "name": "@keel/cli",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "keel": "./src/index.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@keel/core": "workspace:*",
+    "@keel/protocol": "workspace:*",
+    "@keel/daemon": "workspace:*",
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.1"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6",
+    "@types/ws": "^8.18.1"
+  }
+}
