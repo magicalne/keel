@@ -248,6 +248,9 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                   KeelTab.TALK -> "Talk"
                   KeelTab.FEED -> "Feed"
                 },
+                subtitle = state.activeRepo?.let { r ->
+                  if (r.branch != null) "${r.name} · ${r.branch}" else r.name
+                },
                 machineName = state.machine,
                 linkStatus = state.linkStatus,
                 onOpenSettings = { showSettings = true },
@@ -371,11 +374,22 @@ private fun KeelAppRoot(store: ConnectionsStore) {
         SettingsSheet(
           selectedThemeId = themeId,
           voiceReady = state.voiceReady,
+          workspaceDir = state.workspaceDir,
+          repos = state.repos,
           connections = connections,
           activeId = activeId,
           onSelectTheme = { id ->
             themeId = id
             store.saveThemeId(id)
+          },
+          onOpenRepo = { idOrPath ->
+            client.send(ClientCommandDto.RepoOpen(idOrPath = idOrPath))
+          },
+          onImportRepo = { path ->
+            client.send(ClientCommandDto.RepoImport(path = path, activate = true))
+          },
+          onRemoveRepo = { id ->
+            client.send(ClientCommandDto.RepoRemove(id = id))
           },
           onSelectConnection = { connectTo(it) },
           onUnpairConnection = { removed ->

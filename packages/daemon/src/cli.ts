@@ -1,29 +1,38 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createModels } from "@earendil-works/pi-ai";
 import { AgyAgentAdapter, createAgyHeliumProvider } from "@keel/adapter-agy";
 import { PiAgentAdapter } from "@keel/adapter-pi";
 import { type AgentAdapter, createKeel } from "@keel/core";
+import type { PairInfo } from "@keel/protocol";
 import { PiDurableRuntime } from "@keel/runtime-pi-durable";
 import {
   createBuiltinTools,
   createGenericWebhookSource,
   createGitHubWebhookSource,
 } from "@keel/tools-builtin";
-import { GitWorktreeWorkspaceProvider } from "@keel/workspace-worktree";
+import {
+  GitWorktreeWorkspaceProvider,
+  RepoRegistry,
+  expandHomePath,
+} from "@keel/workspace-worktree";
 import { keelDir, loadOrCreateHostConfig } from "./config.ts";
 import { KeelDaemon } from "./daemon.ts";
 
 export interface StartPersonalDaemonOptions {
   host?: string;
   port?: number;
+  workspaceDir?: string;
+  /** @deprecated Prefer `workspaceDir`. */
   repoPath?: string;
   dataDir?: string;
   metaModel?: string;
   voice?: boolean;
+  quiet?: boolean;
+  onNotice?: (message: string) => void;
   voiceSidecarCommand?: { command: string; args: string[] };
 }
 
@@ -74,6 +83,10 @@ export function resolveVoiceSidecarCommand(
 
 export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {}): Promise<{
   daemon: KeelDaemon;
+  pair: PairInfo;
+  token: string;
+  workspaceDir: string;
+  repoRegistry: RepoRegistry;
   close: () => Promise<void>;
 }> {
   const dir = opts.dataDir ?? keelDir();
@@ -81,12 +94,26 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
   const cfg = loadOrCreateHostConfig(dir);
   const host = opts.host ?? "127.0.0.1";
   const port = opts.port ?? 8790;
-  const repoPath = opts.repoPath ?? process.cwd();
+  const workspaceDir = resolve(expandHomePath(opts.workspaceDir ?? opts.repoPath ?? process.cwd()));
+  const log = (msg: string) => {
+    if (!opts.quiet) console.log(msg);
+  };
+  const warn = (msg: string) => {
+    opts.onNotice?.(msg);
+    if (!opts.quiet) console.warn(msg);
+  };
+
+  const daemonRef: { current?: KeelDaemon } = {};
+  const repoRegistry = new RepoRegistry({
+    dataDir: dir,
+    workspaceDir,
+    onChange: () => daemonRef.current?.broadcastSnapshot(),
+  });
 
   const models = createModels();
   const agyModel = createAgyHeliumProvider({
     modelId: opts.metaModel ?? "gemini-helium-low",
-    cwd: repoPath,
+    cwd: workspaceDir,
   });
   models.setProvider(agyModel.provider);
 
@@ -97,8 +124,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
     models,
     defaultModel: agyModel.modelRef,
     defaultThinkingLevel: "off",
-    systemPrompt:
-      "You are Keel, a calm, concise multi-agent coordinator. Respond in crisp plain prose (LOD 0). Delegate long work asynchronously via task_spawn with isolated git worktrees to 'agy' or 'pi' workers. Never poll; rely on event wakeups.",
+    systemPrompt: `You are Keel, a calm, concise multi-agent ADE coordinator. Respond in crisp plain prose (LOD 0). Your default workspace folder is ${workspaceDir}. Use repo_manage (list/import/open/scan/remove) to manage any git repository inside or outside the workspace folder. Delegate long work asynchronously via task_spawn (passing optional 'repo' alias/path; git worktrees are created automatically for git repos). Never poll; rely on event wakeups.`,
     beforeToolHooks: [
       async (call) => {
         const keel = keelRef.current;
@@ -162,7 +188,8 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
   const activeHandles = new Map<string, { adapter: AgentAdapter; handleId: string }>();
   const builtin = createBuiltinTools({
     keel,
-    defaultRepoPath: repoPath,
+    workspaceDir,
+    repoRegistry,
     onSpawnWorker: async (w) => {
       const adapter = keel.getAdapter(w.adapterKind);
       if (!adapter) {
@@ -243,32 +270,38 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
   await keel.start();
 
   let voiceChild: ChildProcess | undefined;
+  let voiceLogFd: number | undefined;
   let voiceUrl: string | undefined;
   let voiceReady = false;
   if (opts.voice) {
     const sidecarCmd = resolveVoiceSidecarCommand({
       explicit: opts.voiceSidecarCommand,
-      repoPath,
+      repoPath: workspaceDir,
     });
     if (!sidecarCmd) {
-      console.warn(
-        "Voice sidecar unavailable: set KEEL_VOICE_SIDECAR_CMD or run from the Keel repository with bun.",
+      warn(
+        "Voice sidecar unavailable: set KEEL_VOICE_SIDECAR_CMD or run from the Keel package/repo.",
       );
     } else {
+      if (opts.quiet) {
+        voiceLogFd = openSync(join(dir, "voice.log"), "a");
+      }
       voiceChild = spawn(sidecarCmd.command, sidecarCmd.args, {
         env: { ...process.env, KEEL_VOICE_TOKEN: cfg.token },
-        stdio: ["ignore", "pipe", "inherit"],
+        stdio: ["ignore", "pipe", voiceLogFd !== undefined ? voiceLogFd : "inherit"],
       });
       voiceChild.on("error", (err) => {
         voiceReady = false;
         voiceUrl = undefined;
-        console.warn(`Voice sidecar failed to start: ${err.message}`);
+        daemonRef.current?.broadcastSnapshot();
+        warn(`Voice sidecar failed to start: ${err.message}`);
       });
       voiceChild.on("exit", (code) => {
         voiceReady = false;
         voiceUrl = undefined;
+        daemonRef.current?.broadcastSnapshot();
         if (code !== null && code !== 0) {
-          console.warn(`Voice sidecar exited with code ${code}`);
+          warn(`Voice sidecar exited with code ${code}`);
         }
       });
       const rl = createInterface({ input: voiceChild.stdout!, terminal: false });
@@ -278,7 +311,9 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
           if (msg.ev === "ready" && msg.url) {
             voiceUrl = msg.url;
             voiceReady = true;
-            console.log(`Voice sidecar ready at ${msg.url}`);
+            daemonRef.current?.broadcastSnapshot();
+            opts.onNotice?.("Voice ready");
+            log(`Voice sidecar ready at ${msg.url}`);
           }
         } catch {
           // ignore non-JSON log lines
@@ -292,20 +327,35 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
     token: cfg.token,
     machine: cfg.machine,
     workspaceRefs: builtin.workspaceRefs,
+    repoRegistry,
     dataDir: dir,
     voice: {
       url: () => voiceUrl,
       ready: () => voiceReady,
     },
   });
+  daemonRef.current = daemon;
   const pair = await daemon.listen(port, host);
-  console.log(`Keel daemon listening on http://${host}:${pair.port} (profile=${keel.profileId})`);
-  console.log(`Pair URL: ${pair.urls[0]}`);
+  log(`Keel daemon listening on http://${host}:${pair.port} (workspace=${workspaceDir})`);
+  log(`Pair URL: ${pair.urls[0]}`);
+  void repoRegistry.scanWorkspace().catch(() => {});
 
   return {
     daemon,
+    pair,
+    token: cfg.token,
+    workspaceDir,
+    repoRegistry,
     close: async () => {
       voiceChild?.kill("SIGTERM");
+      if (voiceLogFd !== undefined) {
+        try {
+          closeSync(voiceLogFd);
+        } catch {
+          // ignore close errors
+        }
+        voiceLogFd = undefined;
+      }
       for (const h of activeHandles.values()) {
         await h.adapter.terminate(h.handleId);
       }
@@ -324,8 +374,8 @@ if (import.meta.main) {
   const { close } = await startPersonalDaemon({
     host: flag("--host") ?? "127.0.0.1",
     port: Number(flag("--port") ?? 8790),
-    repoPath: flag("--repo") ?? process.cwd(),
-    voice: args.includes("--voice"),
+    workspaceDir: flag("--workspace") ?? flag("--repo") ?? process.cwd(),
+    voice: args.includes("--voice") || !args.includes("--no-voice"),
   });
   const shutdown = () => {
     void close().then(() => process.exit(0));

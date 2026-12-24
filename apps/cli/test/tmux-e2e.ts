@@ -248,3 +248,110 @@ async function runSize(cols: number, rows: number): Promise<void> {
 
 await runSize(80, 24);
 await runSize(140, 40);
+
+async function runUnifiedAdeE2e(): Promise<void> {
+  const { existsSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { createServer } = await import("node:net");
+  const { tmpdir } = await import("node:os");
+  const { basename, join } = await import("node:path");
+
+  const port = await new Promise<number>((res, rej) => {
+    const s = createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const addr = s.address();
+      if (!addr || typeof addr === "string") {
+        s.close();
+        rej(new Error("failed to allocate ephemeral port"));
+        return;
+      }
+      const p = addr.port;
+      s.close(() => res(p));
+    });
+  });
+
+  const wsDir = mkdtempSync(join(tmpdir(), "keel-ade-ws-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "keel-ade-data-"));
+  const repoDir = mkdtempSync(join(tmpdir(), "keel-ade-repo-"));
+  const session = `keel-ade-140x40-${Date.now()}`;
+
+  execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.email", "test@keel.local"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.name", "Keel Test"], { cwd: repoDir });
+  writeFileSync(join(repoDir, "README.md"), "# demo\n");
+  execFileSync("git", ["add", "."], { cwd: repoDir });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir });
+
+  const cliPath = resolve("apps/cli/src/index.ts");
+  try {
+    tmux(
+      "new-session",
+      "-d",
+      "-x",
+      "140",
+      "-y",
+      "40",
+      "-s",
+      session,
+      `stty cols 140 rows 40; COLUMNS=140 LINES=40 KEEL_DIR=${dataDir} bun run ${cliPath} ${wsDir} --host 127.0.0.1 --port ${port} --no-voice`,
+    );
+    try {
+      tmux("resize-window", "-t", session, "-x", "140", "-y", "40");
+    } catch {
+      // older tmux fallback
+    }
+
+    const wsBase = basename(wsDir);
+    const bootPane = await waitForPane(session, wsBase, 10_000);
+    if (!bootPane.includes(wsBase)) {
+      throw new Error(`Unified ADE missing workspace basename '${wsBase}':\n${bootPane}`);
+    }
+
+    tmux("send-keys", "-t", session, `/import ${repoDir} demo-repo`, "Enter");
+    const afterImport = await waitForPane(session, "demo-repo", 8000);
+    if (!afterImport.includes("demo-repo")) {
+      throw new Error(`Unified ADE header did not update after /import:\n${afterImport}`);
+    }
+
+    tmux("send-keys", "-t", session, "/repos", "Enter");
+    const reposPane = await waitForPane(session, "demo-repo (main)", 6000);
+    if (!reposPane.includes("demo-repo (main)")) {
+      throw new Error(`Unified ADE /repos missing active repo:\n${reposPane}`);
+    }
+
+    tmux("send-keys", "-t", session, "/pair", "Enter");
+    const pairPane = await waitForPane(session, "PAIR http://", 6000);
+    if (!pairPane.includes("PAIR http://")) {
+      throw new Error(`Unified ADE /pair missing URL:\n${pairPane}`);
+    }
+
+    tmux("send-keys", "-t", session, "/quit", "Enter");
+    let closed = false;
+    for (let i = 0; i < 40; i++) {
+      try {
+        await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(200) });
+        await Bun.sleep(100);
+      } catch {
+        closed = true;
+        break;
+      }
+    }
+    if (!closed) {
+      throw new Error(`Embedded daemon on port ${port} did not shut down after /quit`);
+    }
+    if (!existsSync(join(dataDir, "repos.json"))) {
+      throw new Error("Expected repos.json to be persisted in KEEL_DIR");
+    }
+    console.log("PASS tmux unified ADE E2E at 140x40");
+  } finally {
+    try {
+      tmux("kill-session", "-t", session);
+    } catch {
+      // already exited
+    }
+    rmSync(wsDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+}
+
+await runUnifiedAdeE2e();

@@ -4,6 +4,7 @@ import dev.keel.app.protocol.ApprovalRequestDto
 import dev.keel.app.protocol.BoardEntryDto
 import dev.keel.app.protocol.ChatEntryDto
 import dev.keel.app.protocol.FeedEventDto
+import dev.keel.app.protocol.RepoRecordDto
 import dev.keel.app.protocol.ServerProjectionEventDto
 import dev.keel.app.protocol.StateSnapshotDto
 import dev.keel.app.protocol.TaskCardProjectionDto
@@ -22,6 +23,8 @@ data class KeelUiState(
   val profileId: String = "personal-ade",
   val machine: String = "LAN",
   val voiceReady: Boolean = false,
+  val workspaceDir: String? = null,
+  val repos: List<RepoRecordDto> = emptyList(),
   val agentState: String = "idle",
   val statusText: String = "",
   val tasks: Map<String, TaskRecordDto> = emptyMap(),
@@ -40,6 +43,9 @@ data class KeelUiState(
 
   val pendingApprovals: List<ApprovalRequestDto>
     get() = approvals.values.filter { it.status == "pending" }.sortedBy { it.createdAt }
+
+  val activeRepo: RepoRecordDto?
+    get() = repos.firstOrNull { it.active }
 }
 
 /**
@@ -56,6 +62,9 @@ object KeelStateReducer {
       profileId = snapshot.profileId,
       agentState = snapshot.agentState,
       statusText = snapshot.statusText,
+      voiceReady = snapshot.voiceReady ?: prev.voiceReady,
+      workspaceDir = snapshot.workspaceDir ?: prev.workspaceDir,
+      repos = snapshot.repos.distinctBy { it.id },
       tasks = snapshot.tasks.associateBy { it.id },
       boardEntries = snapshot.boardEntries.distinctBy { it.id },
       approvals = snapshot.approvals.filter { it.status == "pending" }.associateBy { it.id },

@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -23,20 +25,27 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TonalToggleButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keel.app.data.SavedConnection
+import dev.keel.app.protocol.RepoRecordDto
 import dev.keel.app.ui.theme.KeelIcons
 import dev.keel.app.ui.theme.LocalKeelSemantics
 
@@ -44,9 +53,14 @@ import dev.keel.app.ui.theme.LocalKeelSemantics
 fun SettingsSheet(
   selectedThemeId: String,
   voiceReady: Boolean,
+  workspaceDir: String?,
+  repos: List<RepoRecordDto>,
   connections: List<SavedConnection>,
   activeId: String?,
   onSelectTheme: (String) -> Unit,
+  onOpenRepo: (String) -> Unit,
+  onImportRepo: (String) -> Unit,
+  onRemoveRepo: (String) -> Unit,
   onSelectConnection: (SavedConnection) -> Unit,
   onUnpairConnection: (SavedConnection) -> Unit,
   onAddConnection: () -> Unit,
@@ -55,6 +69,7 @@ fun SettingsSheet(
   val cs = MaterialTheme.colorScheme
   val sem = LocalKeelSemantics.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  var repoInput by remember { mutableStateOf("") }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -65,6 +80,7 @@ fun SettingsSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .navigationBarsPadding()
         .padding(horizontal = 20.dp)
         .padding(bottom = 24.dp),
@@ -187,6 +203,118 @@ fun SettingsSheet(
               modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
           }
+        }
+      }
+
+      Spacer(Modifier.height(22.dp))
+      Text("WORKSPACE & REPOS", style = MaterialTheme.typography.labelSmallEmphasized, color = cs.onSurfaceVariant)
+      if (!workspaceDir.isNullOrBlank()) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+          text = workspaceDir,
+          style = MaterialTheme.typography.labelSmall,
+          color = cs.onSurfaceVariant,
+          fontFamily = FontFamily.Monospace,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Spacer(Modifier.height(10.dp))
+      if (repos.isEmpty()) {
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = cs.surfaceContainer,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = "No git repos imported yet. Import a path on your PC below.",
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+          )
+        }
+      } else {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          for (repo in repos) {
+            Surface(
+              onClick = { onOpenRepo(repo.id) },
+              shape = RoundedCornerShape(18.dp),
+              color = if (repo.active) cs.surfaceContainerHigh else cs.surfaceContainer,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(if (repo.active) sem.emerald else cs.outline),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = if (repo.branch != null) "${repo.name} · ${repo.branch}" else repo.name,
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = repo.path,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                Box(
+                  modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .clickable { onRemoveRepo(repo.id) },
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    KeelIcons.Close,
+                    contentDescription = "Remove repo",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+      Spacer(Modifier.height(10.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedTextField(
+          value = repoInput,
+          onValueChange = { repoInput = it },
+          placeholder = { Text("/path/to/repo", style = MaterialTheme.typography.labelMedium) },
+          singleLine = true,
+          shape = RoundedCornerShape(16.dp),
+          modifier = Modifier.weight(1f),
+        )
+        FilledTonalButton(
+          onClick = {
+            val trimmed = repoInput.trim()
+            if (trimmed.isNotEmpty()) {
+              onImportRepo(trimmed)
+              repoInput = ""
+            }
+          },
+          shape = CircleShape,
+          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+          Text("Import", style = MaterialTheme.typography.labelLarge)
         }
       }
 

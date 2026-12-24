@@ -110,6 +110,15 @@ export function buildGoldenVectors(): GoldenVectors {
     taskId: "t-impl-1",
   };
 
+  const sampleRepo = {
+    id: "repo-keel-1",
+    name: "keel",
+    path: "/workspace/keel",
+    branch: "main",
+    active: true,
+    addedAt: 1766500000000,
+  };
+
   const snapshot: StateSnapshot = {
     profileId: "personal-ade",
     agentState: "waiting_approval",
@@ -120,6 +129,9 @@ export function buildGoldenVectors(): GoldenVectors {
     chat: [chatUser, chatAssistant],
     hasMoreChat: false,
     feedEvents: [feedEvent],
+    workspaceDir: "/workspace",
+    repos: [sampleRepo],
+    voiceReady: true,
   };
 
   const detail: TaskCardProjection = {
@@ -166,6 +178,9 @@ export function buildGoldenVectors(): GoldenVectors {
     { type: "profile_switch", profileId: "personal-ade" },
     { type: "model_set", provider: "agy", modelId: "gemini-helium-low", thinkingLevel: "off" },
     { type: "history_page", before: 1766500000000, limit: 25 },
+    { type: "repo_import", path: "/workspace/keel", alias: "keel", activate: true },
+    { type: "repo_open", idOrPath: "keel" },
+    { type: "repo_remove", id: "repo-keel-1" },
   ];
 
   const serverEvents: ServerProjectionEvent[] = [

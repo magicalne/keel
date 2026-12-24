@@ -4,14 +4,23 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { keelDir, startPersonalDaemon } from "@keel/daemon";
-import type { ClientCommand, PairInfo, ServerProjectionEvent, StateSnapshot } from "@keel/protocol";
+import type {
+  ClientCommand,
+  PairInfo,
+  RepoRecord,
+  ServerProjectionEvent,
+  StateSnapshot,
+} from "@keel/protocol";
+import { expandHomePath } from "@keel/workspace-worktree";
 import qrcode from "qrcode";
 import { WebSocket } from "ws";
 import { type TuiState, renderFrame } from "./renderer.ts";
 import { runSetupVoice } from "./setup-voice.ts";
 import { CLI_THEMES, THEME_ORDER } from "./themes.ts";
+
+const SUBCOMMANDS = new Set(["attach", "serve", "setup-voice", "pair", "status", "help"]);
 
 function loadSavedConnection(urlArg?: string, tokenArg?: string): { url: string; token: string } {
   if (urlArg && tokenArg) return { url: urlArg, token: tokenArg };
@@ -50,6 +59,9 @@ function applySnapshot(state: TuiState, snap: StateSnapshot): void {
   state.profileId = snap.profileId;
   state.agentState = snap.agentState;
   state.statusText = snap.statusText;
+  if (snap.workspaceDir !== undefined) state.workspaceDir = snap.workspaceDir;
+  if (snap.repos !== undefined) state.repos = [...snap.repos] as RepoRecord[];
+  if (snap.voiceReady !== undefined) state.voiceReady = snap.voiceReady;
   state.tasks.clear();
   for (const t of snap.tasks) state.tasks.set(t.id, t);
   state.board = [...snap.boardEntries];
@@ -60,12 +72,20 @@ function applySnapshot(state: TuiState, snap: StateSnapshot): void {
   state.streamingText.clear();
 }
 
-export async function runTui(opts: { url: string; token: string }): Promise<void> {
+export async function runTui(opts: {
+  url: string;
+  token: string;
+  initialNotice?: string;
+  onClose?: () => Promise<void>;
+  registerNotice?: (fn: (msg: string) => void) => void;
+}): Promise<void> {
   let themeIdx = 0;
   const state: TuiState = {
     profileId: "personal-ade",
     machine: "local",
     connected: false,
+    voiceReady: false,
+    repos: [],
     agentState: "starting",
     statusText: "connecting…",
     tasks: new Map(),
@@ -76,6 +96,7 @@ export async function runTui(opts: { url: string; token: string }): Promise<void
     streamingText: new Map(),
     panel: "now",
     input: "",
+    notice: opts.initialNotice,
     spinnerTick: 0,
     theme: CLI_THEMES.obsidian!,
   };
@@ -96,6 +117,10 @@ export async function runTui(opts: { url: string; token: string }): Promise<void
     renderQueued = true;
     setImmediate(draw);
   };
+  opts.registerNotice?.((msg: string) => {
+    state.notice = msg;
+    scheduleDraw();
+  });
 
   const send = (cmd: ClientCommand) => {
     if (ws?.readyState === WebSocket.OPEN) {
@@ -121,8 +146,13 @@ export async function runTui(opts: { url: string; token: string }): Promise<void
         case "hello_ok":
           state.connected = true;
           state.machine = ev.machine;
+          state.voiceReady = ev.voiceReady;
           applySnapshot(state, ev.snapshot);
-          state.notice = undefined;
+          if (!opts.initialNotice || state.notice === opts.initialNotice) {
+            state.notice = opts.initialNotice;
+          } else {
+            state.notice = undefined;
+          }
           break;
         case "hello_fail":
           state.connected = false;
@@ -203,6 +233,7 @@ export async function runTui(opts: { url: string; token: string }): Promise<void
   }, 120);
   spinnerTimer.unref?.();
 
+  let exiting = false;
   const cleanup = () => {
     if (closed) return;
     closed = true;
@@ -213,14 +244,27 @@ export async function runTui(opts: { url: string; token: string }): Promise<void
     }
     process.stdout.write("\x1b[?25h\x1b[?1049l\n");
   };
+  const cleanupAndExit = async (code = 0) => {
+    if (exiting) return;
+    exiting = true;
+    cleanup();
+    if (opts.onClose) {
+      try {
+        await opts.onClose();
+      } catch {
+        // Ignore shutdown errors so terminal exits cleanly.
+      }
+    }
+    process.exit(code);
+  };
 
   const handleCommand = async (rawLine: string) => {
     const line = rawLine.trim();
     if (!line) return;
 
     if (line === "/quit" || line === "/exit") {
-      cleanup();
-      process.exit(0);
+      await cleanupAndExit(0);
+      return;
     }
     if (line === "/now" || line === "/tasks") {
       state.panel = "now";
@@ -318,9 +362,77 @@ export async function runTui(opts: { url: string; token: string }): Promise<void
       scheduleDraw();
       return;
     }
+    if (line.startsWith("/open ")) {
+      const idOrPath = line.slice("/open ".length).trim();
+      if (!idOrPath) {
+        state.notice = "Usage: /open <alias-or-path>";
+      } else {
+        send({ type: "repo_open", idOrPath });
+        state.notice = `Opening ${idOrPath}…`;
+      }
+      scheduleDraw();
+      return;
+    }
+    if (line.startsWith("/import ")) {
+      const parts = line.slice("/import ".length).trim().split(/\s+/).filter(Boolean);
+      const repoPath = parts[0];
+      const alias = parts[1];
+      if (!repoPath) {
+        state.notice = "Usage: /import <path> [alias]";
+      } else {
+        send({
+          type: "repo_import",
+          path: repoPath,
+          ...(alias ? { alias } : {}),
+          activate: true,
+        });
+        state.notice = `Importing ${repoPath}…`;
+      }
+      scheduleDraw();
+      return;
+    }
+    if (
+      line === "/repos" ||
+      line === "/repo" ||
+      line.startsWith("/repos ") ||
+      line.startsWith("/repo ")
+    ) {
+      const arg = line.replace(/^\/repos?\s*/, "").trim();
+      if (arg.startsWith("remove ")) {
+        const id = arg.slice("remove ".length).trim();
+        if (!id) {
+          state.notice = "Usage: /repos remove <id>";
+        } else {
+          send({ type: "repo_remove", id });
+          state.notice = `Removing repo ${id}…`;
+        }
+        scheduleDraw();
+        return;
+      }
+      const lines = [
+        `Workspace: ${state.workspaceDir ?? "(unset)"}`,
+        ...(state.repos.length > 0
+          ? state.repos.map(
+              (r) =>
+                `${r.active ? "●" : "○"} ${r.name}${r.branch ? ` (${r.branch})` : ""}  ${r.path}  [${r.id}]`,
+            )
+          : ["(no imported git repos yet — use /import <path> [alias])"]),
+      ];
+      state.chat.push({
+        id: `sys-repos-${Date.now()}`,
+        role: "system",
+        text: lines.join("\n"),
+        source: "text",
+        ts: Date.now(),
+      });
+      state.notice = `${state.repos.length} repo(s) in registry`;
+      state.panel = "talk";
+      scheduleDraw();
+      return;
+    }
     if (line === "/help") {
       state.notice =
-        "/now /talk /feed /board /inspect <id> /msg <root> <to> <text> /cancel <id> /pair /theme /quit";
+        "/open /import /repos /pair /now /talk /feed /board /inspect <id> /cancel <id> /theme /quit";
       scheduleDraw();
       return;
     }
@@ -356,12 +468,11 @@ export async function runTui(opts: { url: string; token: string }): Promise<void
       if (ch === "\x03") {
         // Ctrl+C: abort active turn or exit if idle
         if (state.agentState === "idle" || state.input === "") {
-          cleanup();
-          process.exit(0);
-        } else {
-          send({ type: "abort" });
-          state.input = "";
+          void cleanupAndExit(0);
+          return;
         }
+        send({ type: "abort" });
+        state.input = "";
       } else if (ch === "\x14") {
         // Ctrl+T cycles left pane in wide mode (talk->board->feed) or tabs in compact mode (now->talk->feed->board)
         const cols = process.stdout.columns || Number(process.env.COLUMNS) || 80;
@@ -410,35 +521,102 @@ export async function runTui(opts: { url: string; token: string }): Promise<void
   });
 
   process.on("SIGINT", () => {
-    cleanup();
-    process.exit(0);
+    void cleanupAndExit(0);
   });
   process.on("SIGTERM", () => {
-    cleanup();
-    process.exit(0);
+    void cleanupAndExit(0);
   });
 
   draw();
   connect();
 }
 
+async function probeRunningDaemon(port: number): Promise<boolean> {
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      signal: AbortSignal.timeout(400),
+    });
+    if (!resp.ok) return false;
+    const body = (await resp.json()) as { ok?: boolean; profileId?: string };
+    return body.ok === true && typeof body.profileId === "string";
+  } catch {
+    return false;
+  }
+}
+
+async function runUnifiedAde(opts: {
+  workspaceDir: string;
+  host: string;
+  port: number;
+  voice: boolean;
+}): Promise<void> {
+  const tryAttachExisting = async (): Promise<boolean> => {
+    const alive = await probeRunningDaemon(opts.port);
+    if (!alive) return false;
+    try {
+      const conn = loadSavedConnection(`ws://127.0.0.1:${opts.port}/ws`);
+      await runTui({
+        url: conn.url,
+        token: conn.token,
+        initialNotice: `Attached to running Keel ADE on :${opts.port}`,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  if (await tryAttachExisting()) return;
+
+  let notify: ((msg: string) => void) | undefined;
+  let started: Awaited<ReturnType<typeof startPersonalDaemon>>;
+  try {
+    started = await startPersonalDaemon({
+      host: opts.host,
+      port: opts.port,
+      workspaceDir: opts.workspaceDir,
+      voice: opts.voice,
+      quiet: true,
+      onNotice: (msg) => notify?.(msg),
+    });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "EADDRINUSE" && (await tryAttachExisting())) return;
+    throw err;
+  }
+
+  await runTui({
+    url: `ws://127.0.0.1:${started.pair.port}/ws`,
+    token: started.token,
+    initialNotice: `LAN ready · /pair for phone QR · ${opts.voice ? "voice starting…" : "voice off"}`,
+    registerNotice: (fn) => {
+      notify = fn;
+    },
+    onClose: started.close,
+  });
+}
+
 export async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--version") || args.includes("-v")) {
-    console.log("keel 0.3.1");
+    console.log("keel 0.4.0");
     return;
   }
   if (args.includes("--help") || args.includes("-h") || args[0] === "help") {
     console.log(
       [
-        "keel 0.3.1 — Event-driven multi-agent control-plane CLI",
+        "keel 0.4.0 — Unified multi-agent ADE (PC TUI + LAN daemon + local voice)",
         "",
         "Usage:",
-        "  keel [attach] [--url <ws://...>] [--token <token>]              Connect tonal TUI to daemon",
-        "  keel serve [--host <ip>] [--port <n>] [--repo <dir>] [--voice]  Start LAN daemon",
-        "  keel setup-voice [--tts=piper|kokoro|none] [--all] [--check]    Download local STT/TTS models",
-        "  keel pair [--url <ws://...>] [--token <token>]                  Print LAN pairing QR code",
-        "  keel status [--url <ws://...>] [--token <token>]                Check daemon health JSON",
+        "  keel [workspace-dir] [--workspace <dir>] [--host <ip>] [--port <n>] [--no-voice]",
+        "      Launch unified Keel ADE (auto-attaches if already running on port)",
+        "  keel attach [--url <ws://...>] [--token <token>]     Attach another TUI terminal",
+        "  keel serve [--workspace <dir>] [--host <ip>] [--port <n>] [--no-voice]",
+        "      Run headless LAN daemon only",
+        "  keel setup-voice [--tts=piper|kokoro|none] [--all] [--check]",
+        "      Download local STT/TTS models",
+        "  keel pair [--url <ws://...>] [--token <token>]       Print LAN pairing QR code",
+        "  keel status [--url <ws://...>] [--token <token>]     Check daemon health JSON",
         "",
         "Options:",
         "  -h, --help      Show this help message",
@@ -447,7 +625,9 @@ export async function main() {
     );
     return;
   }
-  const sub = args[0] && !args[0].startsWith("-") ? args[0] : "attach";
+  const first = args[0];
+  const isSub = first !== undefined && SUBCOMMANDS.has(first);
+  const sub = isSub ? first : "ade";
   const flag = (name: string) => {
     const idx = args.indexOf(name);
     return idx !== -1 ? args[idx + 1] : undefined;
@@ -459,11 +639,14 @@ export async function main() {
   }
 
   if (sub === "serve") {
+    const workspaceDir = resolve(
+      expandHomePath(flag("--workspace") ?? flag("--repo") ?? process.cwd()),
+    );
     const { close } = await startPersonalDaemon({
       host: flag("--host") ?? "127.0.0.1",
       port: Number(flag("--port") ?? 8790),
-      repoPath: flag("--repo") ?? process.cwd(),
-      voice: args.includes("--voice"),
+      workspaceDir,
+      voice: args.includes("--voice") || !args.includes("--no-voice"),
     });
     const shutdown = () => void close().then(() => process.exit(0));
     process.on("SIGINT", shutdown);
@@ -489,8 +672,22 @@ export async function main() {
     return;
   }
 
-  const conn = loadSavedConnection(flag("--url"), flag("--token"));
-  await runTui(conn);
+  if (sub === "attach") {
+    const conn = loadSavedConnection(flag("--url"), flag("--token"));
+    await runTui(conn);
+    return;
+  }
+
+  const positionalWorkspace = first && !first.startsWith("-") && !isSub ? first : undefined;
+  const workspaceDir = resolve(
+    expandHomePath(flag("--workspace") ?? flag("--repo") ?? positionalWorkspace ?? process.cwd()),
+  );
+  await runUnifiedAde({
+    workspaceDir,
+    host: flag("--host") ?? "0.0.0.0",
+    port: Number(flag("--port") ?? 8790),
+    voice: !args.includes("--no-voice"),
+  });
 }
 
 if (import.meta.main) {

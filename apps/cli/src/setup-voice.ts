@@ -224,7 +224,7 @@ export async function runSetupVoice(argv: string[]): Promise<number> {
   console.log(
     failed
       ? "\nSome downloads failed — re-run to resume."
-      : "\nDone. Start with `keel serve --host 0.0.0.0 --repo /path/to/repo --voice`.",
+      : "\nDone. Start Keel with `keel` (or `keel ~/Workspace`).",
   );
   return failed ? 1 : 0;
 }

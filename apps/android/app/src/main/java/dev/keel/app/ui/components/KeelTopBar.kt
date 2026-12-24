@@ -7,6 +7,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keel.app.data.LinkStatus
 import dev.keel.app.ui.theme.KeelIcons
@@ -41,6 +43,7 @@ fun KeelTopBar(
   machineName: String,
   linkStatus: LinkStatus,
   onOpenSettings: () -> Unit,
+  subtitle: String? = null,
   modifier: Modifier = Modifier,
 ) {
   val cs = MaterialTheme.colorScheme
@@ -88,12 +91,25 @@ fun KeelTopBar(
       )
     }
     Spacer(Modifier.width(12.dp))
-    Text(
-      text = title,
-      style = MaterialTheme.typography.titleLargeEmphasized,
-      color = cs.onBackground,
-      modifier = Modifier.weight(1f),
-    )
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleLargeEmphasized,
+        color = cs.onBackground,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      if (!subtitle.isNullOrBlank()) {
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.labelSmall,
+          color = cs.onSurfaceVariant,
+          fontFamily = FontFamily.Monospace,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
 
     // Borderless tonal connection chip -> opens M3 ModalBottomSheet settings
     Surface(

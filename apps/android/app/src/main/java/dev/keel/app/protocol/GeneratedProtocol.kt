@@ -88,6 +88,16 @@ data class FeedEventDto(
 )
 
 @Serializable
+data class RepoRecordDto(
+  val id: String,
+  val name: String,
+  val path: String,
+  val branch: String? = null,
+  val active: Boolean = false,
+  val addedAt: Long,
+)
+
+@Serializable
 data class StateSnapshotDto(
   val profileId: String,
   val agentState: String,
@@ -98,6 +108,9 @@ data class StateSnapshotDto(
   val chat: List<ChatEntryDto>,
   val hasMoreChat: Boolean,
   val feedEvents: List<FeedEventDto> = emptyList(),
+  val workspaceDir: String? = null,
+  val repos: List<RepoRecordDto> = emptyList(),
+  val voiceReady: Boolean? = null,
 )
 
 @Serializable
@@ -188,6 +201,22 @@ sealed interface ClientCommandDto {
     val before: Long? = null,
     val limit: Int? = null,
   ) : ClientCommandDto
+
+  @Serializable
+  @SerialName("repo_import")
+  data class RepoImport(
+    val path: String,
+    val alias: String? = null,
+    val activate: Boolean? = null,
+  ) : ClientCommandDto
+
+  @Serializable
+  @SerialName("repo_open")
+  data class RepoOpen(val idOrPath: String) : ClientCommandDto
+
+  @Serializable
+  @SerialName("repo_remove")
+  data class RepoRemove(val id: String) : ClientCommandDto
 }
 
 @Serializable

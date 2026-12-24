@@ -188,6 +188,34 @@ export function parseClientCommand(raw: unknown): ValidationResult<ClientCommand
           ...(typeof raw.limit === "number" ? { limit: raw.limit } : {}),
         },
       };
+    case "repo_import":
+      if (
+        !isString(raw.path) ||
+        !raw.path.trim() ||
+        !isOptionalString(raw.alias) ||
+        (raw.activate !== undefined && raw.activate !== null && typeof raw.activate !== "boolean")
+      ) {
+        return { ok: false, error: "invalid repo_import frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "repo_import",
+          path: raw.path,
+          ...(typeof raw.alias === "string" ? { alias: raw.alias } : {}),
+          ...(typeof raw.activate === "boolean" ? { activate: raw.activate } : {}),
+        },
+      };
+    case "repo_open":
+      if (!isString(raw.idOrPath) || !raw.idOrPath.trim()) {
+        return { ok: false, error: "invalid repo_open frame" };
+      }
+      return { ok: true, value: { type: "repo_open", idOrPath: raw.idOrPath } };
+    case "repo_remove":
+      if (!isString(raw.id) || !raw.id.trim()) {
+        return { ok: false, error: "invalid repo_remove frame" };
+      }
+      return { ok: true, value: { type: "repo_remove", id: raw.id } };
     default:
       return { ok: false, error: `unknown client command type '${raw.type}'` };
   }

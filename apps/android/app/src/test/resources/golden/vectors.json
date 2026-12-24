@@ -131,6 +131,20 @@
       "type": "history_page",
       "before": 1766500000000,
       "limit": 25
+    },
+    {
+      "type": "repo_import",
+      "path": "/workspace/keel",
+      "alias": "keel",
+      "activate": true
+    },
+    {
+      "type": "repo_open",
+      "idOrPath": "keel"
+    },
+    {
+      "type": "repo_remove",
+      "id": "repo-keel-1"
     }
   ],
   "serverEvents": [
@@ -236,7 +250,19 @@
             "ts": 1766500005000,
             "taskId": "t-impl-1"
           }
-        ]
+        ],
+        "workspaceDir": "/workspace",
+        "repos": [
+          {
+            "id": "repo-keel-1",
+            "name": "keel",
+            "path": "/workspace/keel",
+            "branch": "main",
+            "active": true,
+            "addedAt": 1766500000000
+          }
+        ],
+        "voiceReady": true
       }
     },
     {
@@ -341,7 +367,19 @@
             "ts": 1766500005000,
             "taskId": "t-impl-1"
           }
-        ]
+        ],
+        "workspaceDir": "/workspace",
+        "repos": [
+          {
+            "id": "repo-keel-1",
+            "name": "keel",
+            "path": "/workspace/keel",
+            "branch": "main",
+            "active": true,
+            "addedAt": 1766500000000
+          }
+        ],
+        "voiceReady": true
       }
     },
     {

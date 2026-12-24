@@ -4,10 +4,24 @@
  */
 
 import type { DomainTool, KeelInstance, WorkspaceRef } from "@keel/core";
-import type { BoardEntryKind, LodLevel } from "@keel/protocol";
+import type { BoardEntryKind, LodLevel, RepoRecord } from "@keel/protocol";
+
+export interface RepoRegistryLike {
+  getWorkspaceDir(): string;
+  list(): RepoRecord[];
+  getActive(): RepoRecord | undefined;
+  importRepo(rawPath: string, opts?: { alias?: string; activate?: boolean }): Promise<RepoRecord>;
+  openRepo(idOrPath: string): Promise<RepoRecord>;
+  removeRepo(id: string): boolean;
+  scanWorkspace(maxDepth?: number, maxRepos?: number): Promise<RepoRecord[]>;
+  resolveTargetRepo(hint?: string): Promise<{ path: string; isGit: boolean; repo?: RepoRecord }>;
+}
 
 export interface BuiltinToolsOptions {
   keel: KeelInstance;
+  workspaceDir?: string;
+  repoRegistry?: RepoRegistryLike;
+  /** @deprecated Prefer `workspaceDir` + `repoRegistry`. */
   defaultRepoPath?: string;
   defaultWorkspaceKind?: string;
   onSpawnWorker?: (opts: {
@@ -41,6 +55,7 @@ export function createBuiltinTools(opts: BuiltinToolsOptions): {
         adapter: { type: "string", enum: ["agy", "pi"] },
         model: { type: "string" },
         useWorktree: { type: "boolean" },
+        repo: { type: "string" },
         repoPath: { type: "string" },
       },
       required: ["title", "prompt"],
@@ -50,10 +65,29 @@ export function createBuiltinTools(opts: BuiltinToolsOptions): {
       const title = String(args.title);
       const prompt = String(args.prompt);
       const parentTaskId = args.parentTaskId ? String(args.parentTaskId) : undefined;
-      const useWorktree = args.useWorktree !== false;
-      const repoPath = args.repoPath
-        ? String(args.repoPath)
-        : (opts.defaultRepoPath ?? process.cwd());
+      const explicitUseWorktree =
+        typeof args.useWorktree === "boolean" ? args.useWorktree : undefined;
+      const repoHint = args.repo
+        ? String(args.repo)
+        : args.repoPath
+          ? String(args.repoPath)
+          : undefined;
+      const fallbackDir = opts.workspaceDir ?? opts.defaultRepoPath ?? process.cwd();
+      const target = opts.repoRegistry
+        ? await opts.repoRegistry.resolveTargetRepo(repoHint)
+        : { path: repoHint ?? fallbackDir, isGit: true };
+
+      if (!target.isGit && explicitUseWorktree === true) {
+        return {
+          ok: false,
+          data: {
+            error: `Target directory is not a git repository: ${target.path}`,
+          },
+          hint: "Import or open a git repo with repo_manage, or set useWorktree: false.",
+        };
+      }
+      const useWorktree = target.isGit ? explicitUseWorktree !== false : false;
+      const repoPath = target.path;
 
       const task = keel.tasks.createTask({
         profileId: ctx.profileId,
@@ -313,8 +347,102 @@ export function createBuiltinTools(opts: BuiltinToolsOptions): {
     },
   };
 
+  const repoManage: DomainTool = {
+    name: "repo_manage",
+    description:
+      "Manage the Keel ADE workspace folder and imported git repositories (list, import, open, remove, or scan).",
+    schema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "import", "open", "remove", "scan"] },
+        path: { type: "string" },
+        alias: { type: "string" },
+        id: { type: "string" },
+      },
+      required: ["action"],
+    },
+    async execute(args) {
+      const registry = opts.repoRegistry;
+      if (!registry) {
+        return {
+          ok: false,
+          data: { error: "Repository registry is not configured for this daemon." },
+        };
+      }
+      const action = String(args.action);
+      try {
+        if (action === "list") {
+          return {
+            ok: true,
+            data: {
+              workspaceDir: registry.getWorkspaceDir(),
+              active: registry.getActive() ?? null,
+              repos: registry.list(),
+            },
+          };
+        }
+        if (action === "import") {
+          if (!args.path) return { ok: false, data: { error: "path is required for import" } };
+          const repo = await registry.importRepo(String(args.path), {
+            alias: args.alias ? String(args.alias) : undefined,
+            activate: true,
+          });
+          return { ok: true, data: { repo, workspaceDir: registry.getWorkspaceDir() } };
+        }
+        if (action === "open") {
+          const target = args.path ?? args.id ?? args.alias;
+          if (!target) {
+            return { ok: false, data: { error: "path, alias, or id is required for open" } };
+          }
+          const repo = await registry.openRepo(String(target));
+          return { ok: true, data: { repo } };
+        }
+        if (action === "remove") {
+          if (!args.id) return { ok: false, data: { error: "id is required for remove" } };
+          const removed = registry.removeRepo(String(args.id));
+          return { ok: removed, data: { removed, id: String(args.id) } };
+        }
+        if (action === "scan") {
+          const repos = await registry.scanWorkspace();
+          return { ok: true, data: { workspaceDir: registry.getWorkspaceDir(), repos } };
+        }
+        return { ok: false, data: { error: `unknown repo_manage action '${action}'` } };
+      } catch (err) {
+        return { ok: false, data: { error: (err as Error).message } };
+      }
+    },
+    store: {
+      async head() {
+        const reg = opts.repoRegistry;
+        if (!reg) return "no repo registry";
+        const active = reg.getActive();
+        const count = reg.list().length;
+        return `${count} repo(s)${active ? ` · active: ${active.name}` : ""}`;
+      },
+      async summary() {
+        const reg = opts.repoRegistry;
+        if (!reg) return null;
+        return { workspaceDir: reg.getWorkspaceDir(), repos: reg.list() };
+      },
+      async detail(_ctx, id) {
+        const reg = opts.repoRegistry;
+        if (!reg) return null;
+        return reg.list().find((r) => r.id === id || r.name === id) ?? null;
+      },
+    },
+  };
+
   return {
-    tools: [taskSpawn, taskStatus, taskCancel, boardPost, boardRead, agentMessage, workspaceDiff],
+    tools: [
+      taskSpawn,
+      taskStatus,
+      taskCancel,
+      boardPost,
+      boardRead,
+      agentMessage,
+      workspaceDiff,
+      repoManage,
+    ],
     workspaceRefs,
   };
 }

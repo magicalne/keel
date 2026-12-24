@@ -41,11 +41,15 @@ class ProtocolGoldenTest {
     assertEquals(2, s1.tasks.size)
     assertEquals(1, s1.pendingApprovals.size)
     assertEquals(2, s1.chat.size)
+    assertEquals("/workspace", s1.workspaceDir)
+    assertEquals(1, s1.repos.size)
+    assertEquals("keel", s1.activeRepo?.name)
 
-    // Replaying snapshot after reconnect must not duplicate chat entries or tasks.
+    // Replaying snapshot after reconnect must not duplicate chat entries, tasks, or repos.
     val s2 = KeelStateReducer.reduce(s1, helloOk)
     assertEquals(s1.chat.size, s2.chat.size)
     assertEquals(s1.tasks.size, s2.tasks.size)
     assertEquals(s1.pendingApprovals.size, s2.pendingApprovals.size)
+    assertEquals(s1.repos.size, s2.repos.size)
   }
 }

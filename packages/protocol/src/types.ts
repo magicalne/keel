@@ -150,6 +150,15 @@ export interface ChatEntry {
   status?: "streaming" | "final" | "error";
 }
 
+export interface RepoRecord {
+  id: string;
+  name: string;
+  path: string;
+  branch?: string;
+  active: boolean;
+  addedAt: number;
+}
+
 export interface StateSnapshot {
   profileId: string;
   agentState: AgentRunState;
@@ -160,6 +169,9 @@ export interface StateSnapshot {
   chat: ChatEntry[];
   hasMoreChat: boolean;
   feedEvents?: FeedEvent[];
+  workspaceDir?: string;
+  repos?: RepoRecord[];
+  voiceReady?: boolean;
 }
 
 export interface PairInfo {
@@ -203,7 +215,10 @@ export type ClientCommand =
     }
   | { type: "profile_switch"; profileId: string }
   | { type: "model_set"; provider: string; modelId: string; thinkingLevel?: string }
-  | { type: "history_page"; before?: number; limit?: number };
+  | { type: "history_page"; before?: number; limit?: number }
+  | { type: "repo_import"; path: string; alias?: string; activate?: boolean }
+  | { type: "repo_open"; idOrPath: string }
+  | { type: "repo_remove"; id: string };
 
 // ------------------------------------------------------------ server -> client
 

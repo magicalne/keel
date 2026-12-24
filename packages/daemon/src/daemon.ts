@@ -10,7 +10,13 @@
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { KeelInstance, WorkspaceRef } from "@keel/core";
-import { type PairInfo, type ServerProjectionEvent, parseClientCommand } from "@keel/protocol";
+import {
+  type PairInfo,
+  type ServerProjectionEvent,
+  type StateSnapshot,
+  parseClientCommand,
+} from "@keel/protocol";
+import type { RepoRegistryLike } from "@keel/tools-builtin";
 import { WebSocket, WebSocketServer } from "ws";
 import { buildPairInfo, tokensMatch, writePairFile } from "./config.ts";
 
@@ -25,6 +31,7 @@ export interface KeelDaemonOptions {
   machine: string;
   version?: string;
   workspaceRefs?: Map<string, WorkspaceRef>;
+  repoRegistry?: RepoRegistryLike;
   voice?: VoiceUpstreamConfig;
   writePairJson?: boolean;
   dataDir?: string;
@@ -173,6 +180,24 @@ export class KeelDaemon {
     }
   }
 
+  buildSnapshot(): StateSnapshot {
+    const snap = this.opts.keel.projections.buildSnapshot(this.opts.keel.profileId);
+    return {
+      ...snap,
+      ...(this.opts.repoRegistry
+        ? {
+            workspaceDir: this.opts.repoRegistry.getWorkspaceDir(),
+            repos: this.opts.repoRegistry.list(),
+          }
+        : {}),
+      voiceReady: this.opts.voice?.ready() ?? false,
+    };
+  }
+
+  broadcastSnapshot(): void {
+    this.broadcast({ type: "state_snapshot", snapshot: this.buildSnapshot() });
+  }
+
   broadcast(event: ServerProjectionEvent): void {
     const line = JSON.stringify(event);
     for (const ws of this.clients) {
@@ -219,7 +244,7 @@ export class KeelDaemon {
         ok: true,
         profileId: this.opts.keel.profileId,
         machine: this.opts.machine,
-        version: this.opts.version ?? "0.3.1",
+        version: this.opts.version ?? "0.4.0",
         activeTasks,
         pendingApprovals,
         voiceReady: this.opts.voice?.ready() ?? false,
@@ -329,9 +354,9 @@ export class KeelDaemon {
           type: "hello_ok",
           profileId: this.opts.keel.profileId,
           machine: this.opts.machine,
-          version: this.opts.version ?? "0.3.1",
+          version: this.opts.version ?? "0.4.0",
           voiceReady: this.opts.voice?.ready() ?? false,
-          snapshot: this.opts.keel.projections.buildSnapshot(this.opts.keel.profileId),
+          snapshot: this.buildSnapshot(),
         });
         return;
       }
@@ -446,9 +471,93 @@ export class KeelDaemon {
         }
         this.sendEvent(ws, {
           type: "state_snapshot",
-          snapshot: this.opts.keel.projections.buildSnapshot(this.opts.keel.profileId),
+          snapshot: this.buildSnapshot(),
         });
         break;
+      case "repo_import": {
+        if (!this.opts.repoRegistry) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "REPO_ERROR",
+            message: "repository registry not available",
+          });
+          return;
+        }
+        try {
+          const repo = await this.opts.repoRegistry.importRepo(cmd.path, {
+            alias: cmd.alias,
+            activate: cmd.activate,
+          });
+          this.broadcastSnapshot();
+          this.sendEvent(ws, {
+            type: "notification",
+            level: "info",
+            title: "Repository imported",
+            body: `${repo.name}${repo.branch ? ` · ${repo.branch}` : ""}`,
+          });
+        } catch (err) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "REPO_ERROR",
+            message: (err as Error).message,
+          });
+        }
+        break;
+      }
+      case "repo_open": {
+        if (!this.opts.repoRegistry) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "REPO_ERROR",
+            message: "repository registry not available",
+          });
+          return;
+        }
+        try {
+          const repo = await this.opts.repoRegistry.openRepo(cmd.idOrPath);
+          this.broadcastSnapshot();
+          this.sendEvent(ws, {
+            type: "notification",
+            level: "info",
+            title: "Repository opened",
+            body: `${repo.name}${repo.branch ? ` · ${repo.branch}` : ""}`,
+          });
+        } catch (err) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "REPO_ERROR",
+            message: (err as Error).message,
+          });
+        }
+        break;
+      }
+      case "repo_remove": {
+        if (!this.opts.repoRegistry) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "REPO_ERROR",
+            message: "repository registry not available",
+          });
+          return;
+        }
+        const ok = this.opts.repoRegistry.removeRepo(cmd.id);
+        if (!ok) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "REPO_ERROR",
+            message: `repository not found: ${cmd.id}`,
+          });
+          return;
+        }
+        this.broadcastSnapshot();
+        this.sendEvent(ws, {
+          type: "notification",
+          level: "info",
+          title: "Repository removed",
+          body: cmd.id,
+        });
+        break;
+      }
       default:
         break;
     }

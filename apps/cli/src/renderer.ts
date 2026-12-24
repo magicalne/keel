@@ -7,12 +7,14 @@
  *   - Compact terminals (< 110 cols): connected pill tabs [1 Now] [2 Talk] [3 Feed] [4 Board]
  */
 
+import { basename } from "node:path";
 import type {
   AgentRunState,
   ApprovalRequest,
   BoardEntry,
   ChatEntry,
   FeedEvent,
+  RepoRecord,
   TaskCardProjection,
   TaskRecord,
 } from "@keel/protocol";
@@ -24,6 +26,9 @@ export interface TuiState {
   profileId: string;
   machine: string;
   connected: boolean;
+  voiceReady: boolean;
+  workspaceDir?: string;
+  repos: RepoRecord[];
   agentState: AgentRunState;
   statusText: string;
   tasks: Map<string, TaskRecord>;
@@ -286,7 +291,9 @@ function renderTalkLines(state: TuiState, width: number, t: CliTheme): string[] 
         );
       }
     } else {
-      lines.push(fillRow(`   ${t.fgMuted}${clip(entry.text, textW)}`, width, t.bgCanvas, t.reset));
+      for (const w of wrapPlain(entry.text, textW)) {
+        lines.push(fillRow(`   ${t.fgMuted}${w}`, width, t.bgCanvas, t.reset));
+      }
     }
     lines.push("");
   }
@@ -633,7 +640,21 @@ export function renderFrame(state: TuiState, cols: number, rows: number): string
     t,
     true,
   );
-  let headerLeft = ` ${brand} ${t.fgSecondary}${state.profileId}`;
+  const activeRepo = state.repos.find((r) => r.active);
+  const contextLabel = activeRepo
+    ? `⎇ ${activeRepo.name}${isWide && activeRepo.branch ? ` · ${activeRepo.branch}` : ""}`
+    : state.workspaceDir
+      ? `◫ ${basename(state.workspaceDir)}`
+      : state.profileId;
+  const contextPill = pill(
+    clip(contextLabel, isWide ? 28 : 16),
+    t.bgHigh,
+    activeRepo ? t.fgCyan : t.fgSecondary,
+    t.bgLow,
+    t.fgText,
+    t,
+  );
+  let headerLeft = ` ${brand} ${contextPill}`;
   if (isWide) {
     const viewDefs: Array<{ id: ActivePanel; label: string }> = [
       { id: "talk", label: "Talk" },
@@ -664,7 +685,11 @@ export function renderFrame(state: TuiState, cols: number, rows: number): string
     pending.length > 0
       ? ` ${pill(`▲ ${pending.length} decision`, t.bgAmberContainer, t.fgAmber, t.bgLow, t.fgText, t, true)}`
       : "";
-  const headerRight = `${connPill}${decisionPill} `;
+  const voicePill =
+    isWide && state.voiceReady
+      ? `${pill("◈ voice", t.bgEmeraldContainer, t.fgEmerald, t.bgLow, t.fgText, t)} `
+      : "";
+  const headerRight = `${voicePill}${connPill}${decisionPill} `;
   const headGap = " ".repeat(Math.max(1, width - visLen(headerLeft) - visLen(headerRight)));
   const headerLine = fillRow(`${headerLeft}${headGap}${headerRight}`, width, t.bgLow, t.reset);
 
@@ -737,7 +762,7 @@ export function renderFrame(state: TuiState, cols: number, rows: number): string
     true,
   );
   const themePill = pill(t.name, t.bgHighest, t.fgSecondary, t.bgHigh, t.fgText, t);
-  const hint = isWide ? "^T panel  ^B board  /theme  /quit" : "^T tab  /theme";
+  const hint = isWide ? "^T panel  /open  /pair  /quit" : "^T tab  /theme";
   const rightBar = `${t.fgMuted}${hint} ${themePill} `;
   const maxIn = Math.max(6, width - visLen(promptPill) - visLen(rightBar) - 5);
   const shownIn =

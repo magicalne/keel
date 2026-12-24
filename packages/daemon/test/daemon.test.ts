@@ -275,4 +275,87 @@ describe("@keel/daemon", () => {
     await sidecar.close();
     await keel.stop();
   }, 15_000);
+
+  test("repo_import, repo_open, and repo_remove broadcast updated state_snapshot", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { RepoRegistry } = await import("@keel/workspace-worktree");
+    const wsDir = mkdtempSync(join(tmpdir(), "keel-dws-"));
+    const dataDir = mkdtempSync(join(tmpdir(), "keel-ddata-"));
+    const repoDir = mkdtempSync(join(tmpdir(), "keel-drepo-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@keel.local"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Keel Test"], { cwd: repoDir });
+      writeFileSync(join(repoDir, "README.md"), "# repo\n");
+      execFileSync("git", ["add", "."], { cwd: repoDir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir });
+
+      const repoRegistry = new RepoRegistry({ dataDir, workspaceDir: wsDir });
+      const keel = createKeel({ profileId: "personal-ade", sqlitePath: ":memory:" });
+      await keel.start();
+      const daemon = new KeelDaemon({
+        keel,
+        token: "repo-tok",
+        machine: "repo-box",
+        writePairJson: false,
+        repoRegistry,
+      });
+      const pair = await daemon.listen(0, "127.0.0.1");
+      const ws = new WebSocket(`ws://127.0.0.1:${pair.port}/ws`);
+      const events: Array<Record<string, any>> = [];
+      await new Promise<void>((resolve) => {
+        ws.once("open", () => {
+          ws.send(JSON.stringify({ type: "hello", token: "repo-tok", client: "test" }));
+        });
+        ws.on("message", (d) => {
+          const ev = JSON.parse(d.toString());
+          events.push(ev);
+          if (ev.type === "hello_ok") resolve();
+        });
+      });
+      expect(events[0]?.snapshot?.workspaceDir).toBe(wsDir);
+      expect(events[0]?.snapshot?.repos).toEqual([]);
+
+      const waitSnap = (pred: (snap: Record<string, any>) => boolean) =>
+        new Promise<Record<string, any>>((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const t = setInterval(() => {
+            const hit = [...events]
+              .reverse()
+              .find((e) => e.type === "state_snapshot" && pred(e.snapshot));
+            if (hit) {
+              clearInterval(t);
+              resolve(hit.snapshot);
+            } else if (Date.now() > deadline) {
+              clearInterval(t);
+              reject(new Error(`Timed out waiting for snapshot; saw ${JSON.stringify(events)}`));
+            }
+          }, 15);
+        });
+
+      ws.send(
+        JSON.stringify({ type: "repo_import", path: repoDir, alias: "my-repo", activate: true }),
+      );
+      const afterImport = await waitSnap((s) => s.repos?.some((r: any) => r.name === "my-repo"));
+      const importedId = afterImport.repos[0].id;
+      expect(afterImport.repos[0].active).toBe(true);
+      expect(afterImport.repos[0].branch).toBe("main");
+
+      ws.send(JSON.stringify({ type: "repo_open", idOrPath: "my-repo" }));
+      const afterOpen = await waitSnap((s) => s.repos?.some((r: any) => r.active === true));
+      expect(afterOpen.repos[0].name).toBe("my-repo");
+
+      ws.send(JSON.stringify({ type: "repo_remove", id: importedId }));
+      const afterRemove = await waitSnap((s) => Array.isArray(s.repos) && s.repos.length === 0);
+      expect(afterRemove.repos).toEqual([]);
+
+      ws.close();
+      await daemon.close();
+      await keel.stop();
+    } finally {
+      rmSync(wsDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
 });

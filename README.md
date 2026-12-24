@@ -21,7 +21,7 @@ Keel separates **durable orchestration** (`@keel/core` + `@keel/runtime-pi-durab
 
 ## Quickstart (Linux x64 & macOS Apple Silicon)
 
-Requires **Bun >= 1.4.0** (recommended) or **Node.js >= 22.13.0**. Global installation from the local package keeps native voice addons (`transcribe-cpp`, `sherpa-onnx-node`, `onnxruntime-node`) on real disk so `keel serve --voice` works directly from `PATH`. Prebuilt Android APKs (`keel-android-debug.apk`) are published on [GitHub Releases](https://github.com/magicalne/keel/releases/latest).
+Requires **Bun >= 1.4.0** (recommended) or **Node.js >= 22.13.0**. Global installation from the local package keeps native voice addons (`transcribe-cpp`, `sherpa-onnx-node`, `onnxruntime-node`) on real disk so the unified Keel ADE works directly from `PATH`. Prebuilt Android APKs (`keel-android-debug.apk`) are published on [GitHub Releases](https://github.com/magicalne/keel/releases/latest).
 
 ```bash
 # 1. Build and install the PC CLI globally (shorthand: `bun run install:cli`, or `npm install -g "$PWD/dist/keel.tgz"`)
@@ -33,12 +33,24 @@ bun add -g "$PWD/dist/keel.tgz"
 keel setup-voice
 keel setup-voice --check
 
-# 3. Start the local control-plane daemon with hands-free voice (loopback by default; --host 0.0.0.0 for LAN)
-keel serve --host 0.0.0.0 --repo /path/to/repo --voice
+# 3. Launch Keel ADE (one terminal: embedded LAN daemon + local voice + tonal TUI)
+#    Optionally pass a default workspace folder; otherwise uses the current directory.
+keel ~/Workspace
+```
 
-# 4. In another terminal: attach the tonal PC CLI or print the Android pairing QR code
-keel
-keel pair
+Inside the ADE:
+- `/open <alias-or-path>` — switch to or import any git repository
+- `/import <path> [alias]` — import an external git repo into the persistent registry
+- `/repos` (or `/repos remove <id>`) — inspect or manage registered repos (synced live with Android)
+- `/pair` — display the LAN pairing URL for the Android app (or run `keel pair` from another shell for a QR code)
+
+### Secondary / Headless Commands
+
+```bash
+keel attach   # attach another TUI terminal to an already-running Keel ADE
+keel serve --host 0.0.0.0 --workspace ~/Workspace   # headless daemon only (--no-voice to disable voice)
+keel pair     # print LAN pairing QR code
+keel status   # check daemon health JSON
 ```
 
 *(Optional)* Set `KEEL_RUNTIME=node` or `KEEL_RUNTIME=bun` to override the launcher's runtime selection (defaults to `bun`, falling back to `node`).
@@ -50,8 +62,7 @@ Requires **Bun >= 1.4.0** (pinned to `1.4.2` in CI) and **JDK 21 + Android SDK 3
 ```bash
 bun install --frozen-lockfile
 bun run setup:voice -- --check
-bun run serve -- --host 0.0.0.0 --repo /path/to/repo --voice
-bun run cli
+bun run cli -- ~/Workspace
 bun run install:cli   # builds dist/keel.tgz and installs globally
 ```
 
