@@ -1,7 +1,7 @@
 {
   "name": "keel",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "MIT",
   "description": "Event-driven, durable multi-agent control-plane framework.",
   "type": "module",
@@ -21,7 +21,8 @@
     "serve": "bun run packages/daemon/src/cli.ts",
     "cli": "bun run apps/cli/src/index.ts",
     "setup:voice": "bun run apps/cli/src/index.ts setup-voice",
-    "build:pkg": "bun run scripts/build-pkg.ts"
+    "build:pkg": "bun run scripts/build-pkg.ts",
+    "install:cli": "bun run build:pkg && bun add -g \"$PWD/dist/keel.tgz\""
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",

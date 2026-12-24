@@ -58,12 +58,13 @@ jobs:
       - name: Smoke test global install and native voice addons
         run: |
           PKG_TAR="$(pwd)/dist/keel.tgz"
+          EXPECTED_VER="$(bun -e 'console.log(JSON.parse(require("node:fs").readFileSync("package.json","utf8")).version)')"
           rm -rf /tmp/keel-global
           mkdir -p /tmp/keel-global
           BUN_INSTALL=/tmp/keel-global bun add -g "$PKG_TAR"
           (
             cd /tmp
-            /tmp/keel-global/bin/keel --version | grep -q "0.3.0"
+            /tmp/keel-global/bin/keel --version | grep -q "$EXPECTED_VER"
             /tmp/keel-global/bin/keel --help
             /tmp/keel-global/bin/keel setup-voice --check
           )

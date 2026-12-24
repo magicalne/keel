@@ -21,11 +21,13 @@ Keel separates **durable orchestration** (`@keel/core` + `@keel/runtime-pi-durab
 
 ## Quickstart (Linux x64 & macOS Apple Silicon)
 
-Requires **Bun >= 1.4.0** (recommended) or **Node.js >= 22.13.0**. Global installation keeps native voice addons (`transcribe-cpp`, `sherpa-onnx-node`, `onnxruntime-node`) on real disk so `keel serve --voice` works out of the box with no repo checkout.
+Requires **Bun >= 1.4.0** (recommended) or **Node.js >= 22.13.0**. Global installation from the local package keeps native voice addons (`transcribe-cpp`, `sherpa-onnx-node`, `onnxruntime-node`) on real disk so `keel serve --voice` works directly from `PATH`. Prebuilt Android APKs (`keel-android-debug.apk`) are published on [GitHub Releases](https://github.com/magicalne/keel/releases/latest).
 
 ```bash
-# 1. Install globally from the latest release (or use `npm install -g ...`)
-bun add -g https://github.com/magicalne/keel/releases/latest/download/keel.tgz
+# 1. Build and install the PC CLI globally (shorthand: `bun run install:cli`, or `npm install -g "$PWD/dist/keel.tgz"`)
+bun install --frozen-lockfile
+bun run build:pkg
+bun add -g "$PWD/dist/keel.tgz"
 
 # 2. Download default local voice models (Parakeet STT + Piper TTS; add --tts=kokoro or --all for Kokoro-82M)
 keel setup-voice
@@ -50,7 +52,7 @@ bun install --frozen-lockfile
 bun run setup:voice -- --check
 bun run serve -- --host 0.0.0.0 --repo /path/to/repo --voice
 bun run cli
-bun run build:pkg   # builds dist/keel.tgz
+bun run install:cli   # builds dist/keel.tgz and installs globally
 ```
 
 ### Hands-Free Auto Voice Flow

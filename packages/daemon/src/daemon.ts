@@ -219,7 +219,7 @@ export class KeelDaemon {
         ok: true,
         profileId: this.opts.keel.profileId,
         machine: this.opts.machine,
-        version: this.opts.version ?? "0.3.0",
+        version: this.opts.version ?? "0.3.1",
         activeTasks,
         pendingApprovals,
         voiceReady: this.opts.voice?.ready() ?? false,
@@ -329,7 +329,7 @@ export class KeelDaemon {
           type: "hello_ok",
           profileId: this.opts.keel.profileId,
           machine: this.opts.machine,
-          version: this.opts.version ?? "0.3.0",
+          version: this.opts.version ?? "0.3.1",
           voiceReady: this.opts.voice?.ready() ?? false,
           snapshot: this.opts.keel.projections.buildSnapshot(this.opts.keel.profileId),
         });
