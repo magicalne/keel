@@ -90,4 +90,8 @@ jobs:
         run: |
           cd artifacts
           sha256sum * > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --generate-notes --title "Keel $GITHUB_REF_NAME" *
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --generate-notes \
+            --title "Keel $GITHUB_REF_NAME" \
+            *
