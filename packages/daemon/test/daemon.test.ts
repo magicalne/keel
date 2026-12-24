@@ -380,7 +380,68 @@ describe("@keel/daemon", () => {
       const repoRegistry = new RepoRegistry({ dataDir, workspaceDir: wsDir });
       await repoRegistry.importRepo(repoDir, { alias: "demo", activate: true });
 
-      const keel = createKeel({ profileId: "personal-ade", sqlitePath: ":memory:" });
+      // Seed a legacy v0.5.0 sessions.json with meta pointing to agy -> must auto-migrate to pi-durable!
+      writeFileSync(
+        join(dataDir, "sessions.json"),
+        JSON.stringify({
+          activeSessionId: "meta",
+          sessions: [
+            {
+              id: "meta",
+              title: "Meta Coordinator",
+              agentKind: "agy",
+              modelId: "gemini-helium-low",
+              thinkingLevel: "off",
+              mode: "accept-edits",
+              cwd: repoDir,
+              status: "idle",
+              statusText: "",
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        }),
+      );
+
+      let resetCalled = 0;
+      let compactCalled = 0;
+      let configuredModel: { provider: string; modelId: string } | undefined;
+      const fakeRuntime = {
+        async open() {},
+        resume() {},
+        async close() {},
+        async submit() {
+          return {
+            submissionId: "sub-1",
+            async wait() {
+              return { status: "done" as const };
+            },
+          };
+        },
+        async signal() {
+          return { status: "not_found" as const };
+        },
+        async abort() {},
+        async reset() {
+          resetCalled++;
+        },
+        async compact() {
+          compactCalled++;
+        },
+        async configure(_sid: string, opts: any) {
+          if (opts.model) configuredModel = opts.model;
+        },
+        watchEvents() {
+          return () => {};
+        },
+        registerBeforeToolHook() {},
+      };
+
+      const keel = createKeel({
+        profileId: "personal-ade",
+        sqlitePath: ":memory:",
+        runtime: fakeRuntime,
+      });
       await keel.start();
       const fakeAdapter = {
         kind: "agy",
@@ -412,10 +473,15 @@ describe("@keel/daemon", () => {
         dataDir,
         keel,
         hostConfig,
+        metaModel: { provider: "anthropic", modelId: "claude-haiku-4-5" },
         repoRegistry,
         onChange: () => daemonRef.current?.broadcastSnapshot(),
         getAdapter: (k) => (k === "agy" ? fakeAdapter : undefined),
       });
+      const initialMeta = sessionManager.get("meta");
+      expect(initialMeta?.agentKind).toBe("pi-durable");
+      expect(initialMeta?.provider).toBe("anthropic");
+      expect(initialMeta?.modelId).toBe("claude-haiku-4-5");
 
       const daemon = new KeelDaemon({
         keel,
@@ -428,19 +494,31 @@ describe("@keel/daemon", () => {
         sessionManager,
         modelCatalog: {
           agents: [
+            {
+              kind: "pi",
+              label: "pi",
+              available: true,
+              defaultModel: "anthropic/claude-haiku-4-5",
+            },
             { kind: "agy", label: "agy", available: true, defaultModel: "gemini-helium-low" },
           ],
           models: [
             {
-              provider: "agy",
-              id: "gemini-helium-low",
-              label: "Gemini Helium (Low)",
-              agentKind: "agy",
+              provider: "anthropic",
+              id: "claude-haiku-4-5",
+              label: "Claude Haiku 4.5",
+              agentKind: "pi-durable",
+            },
+            {
+              provider: "anthropic",
+              id: "claude-sonnet-5",
+              label: "Claude Sonnet 5",
+              agentKind: "pi-durable",
             },
             {
               provider: "agy",
-              id: "gemini-4-neon-medium",
-              label: "Gemini Neon (Medium)",
+              id: "gemini-helium-low",
+              label: "Gemini Helium (Low)",
               agentKind: "agy",
             },
           ],
@@ -517,25 +595,42 @@ describe("@keel/daemon", () => {
       );
       expect(metaSnap.snapshot.chat.some((c: any) => c.text === "Reply: hello repo")).toBe(false);
 
-      // Switch model & default agent
+      // Switch model on meta (pi-durable) & default worker agent (must NOT clobber meta model!)
       ws.send(
         JSON.stringify({
           type: "model_set",
-          provider: "agy",
-          modelId: "gemini-4-neon-medium",
+          provider: "anthropic",
+          modelId: "claude-sonnet-5",
           thinkingLevel: "medium",
           mode: "plan",
         }),
       );
       const afterModel = await waitFor(
-        (e) => e.type === "state_snapshot" && e.snapshot?.defaultModel === "gemini-4-neon-medium",
+        (e) =>
+          e.type === "state_snapshot" && e.snapshot?.defaultModel === "anthropic/claude-sonnet-5",
       );
       expect(afterModel.snapshot.defaultMode).toBe("plan");
+      expect(configuredModel).toEqual({ provider: "anthropic", modelId: "claude-sonnet-5" });
 
       ws.send(
-        JSON.stringify({ type: "agent_set_default", agentKind: "pi", modelId: "pi-default" }),
+        JSON.stringify({ type: "agent_set_default", agentKind: "agy", modelId: "worker-ignored" }),
       );
-      await waitFor((e) => e.type === "state_snapshot" && e.snapshot?.defaultAgent === "pi");
+      const afterDefaultAgent = await waitFor(
+        (e) => e.type === "state_snapshot" && e.snapshot?.defaultAgent === "agy",
+      );
+      expect(afterDefaultAgent.snapshot.defaultModel).toBe("anthropic/claude-sonnet-5");
+
+      // session_compact & session_reset must forward to pi-durable runtime
+      ws.send(JSON.stringify({ type: "session_compact", sessionId: "meta" }));
+      await waitFor(
+        (e) =>
+          e.type === "notification" && typeof e.body === "string" && e.body.includes("pi-durable"),
+      );
+      expect(compactCalled).toBe(1);
+
+      ws.send(JSON.stringify({ type: "session_reset", sessionId: "meta" }));
+      await waitFor((e) => e.type === "state_snapshot" && e.snapshot?.chat?.length === 0);
+      expect(resetCalled).toBe(1);
 
       // Modify file in repoDir -> verify structured worktree_diff + worktree_ship commit
       writeFileSync(join(repoDir, "README.md"), "# demo updated\n");

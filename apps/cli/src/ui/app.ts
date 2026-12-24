@@ -96,8 +96,8 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     sessions: [],
     models: [],
     agents: [],
-    defaultAgent: "agy",
-    defaultModel: "gemini-helium-low",
+    defaultAgent: "pi",
+    defaultModel: "",
     defaultThinkingLevel: "off",
     defaultMode: "accept-edits",
     agentState: "starting",
@@ -134,6 +134,22 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
 
   const activeSession = (): SessionRecord | undefined =>
     state.sessions.find((s) => s.id === state.activeSessionId);
+
+  const modelsForActiveSession = (): ModelInfo[] => {
+    const kind = activeSession()?.agentKind ?? "pi-durable";
+    const filtered =
+      kind === "agy"
+        ? state.models.filter((m) => m.agentKind === "agy")
+        : state.models.filter((m) => m.agentKind === "pi-durable" || m.agentKind === "pi");
+    return filtered.length > 0 ? filtered : state.models;
+  };
+
+  const formatSessionModel = (sess?: SessionRecord): string => {
+    if (sess?.modelId) {
+      return sess.provider ? `${sess.provider}/${sess.modelId}` : sess.modelId;
+    }
+    return state.defaultModel || "unconfigured";
+  };
 
   const activeRepo = (): RepoRecord | undefined => state.repos.find((r) => r.active);
 
@@ -205,7 +221,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     const lines = [
       `${theme.bold(theme.primary("◆ Keel ADE"))}  ${theme.muted(`· ${state.machine}`)}`,
       `${theme.secondary("Workspace:")} ${theme.text(state.workspaceDir)}${repo ? `   ${theme.secondary("Repo:")} ${theme.cyan(repo.name)}${repo.branch ? theme.muted(` (${repo.branch})`) : ""}` : ""}`,
-      `${theme.secondary("Session:")}   ${theme.text(sess?.title ?? "Meta Coordinator")} ${theme.muted(`(${sess?.agentKind ?? state.defaultAgent} · ${sess?.modelId ?? state.defaultModel})`)}`,
+      `${theme.secondary("Session:")}   ${theme.text(sess?.title ?? "Meta Coordinator")} ${theme.muted(`(${sess?.agentKind ?? "pi-durable"} · ${formatSessionModel(sess)})`)}`,
       "",
       `${theme.muted("Type")} ${theme.primary("/")} ${theme.muted("for commands  ·")} ${theme.primary("@")} ${theme.muted("for files  ·")} ${theme.primary("/pair")} ${theme.muted("QR (Ctrl+Q)  ·")} ${theme.primary("/switch")} ${theme.muted("(Ctrl+K)  ·")} ${theme.primary("/model")} ${theme.muted("(Ctrl+P)")}`,
     ];
@@ -218,7 +234,9 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     clearStreaming();
     if (changedSession || forceDivider) {
       const s = activeSession();
-      const label = s ? `${s.title} (${s.agentKind} · ${s.modelId})` : state.activeSessionId;
+      const label = s
+        ? `${s.title} (${s.agentKind} · ${formatSessionModel(s)})`
+        : state.activeSessionId;
       transcript.addChild(new Text(theme.border(`─── Reloaded → ${label} ───`), 1, 0));
     }
     lastSessionId = state.activeSessionId;
@@ -276,7 +294,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     const cols = process.stdout.columns || Number(process.env.COLUMNS) || 80;
     const leftParts = [
       sess ? `${sess.title} · ${sess.agentKind}` : state.defaultAgent,
-      sess?.modelId ?? state.defaultModel,
+      formatSessionModel(sess),
       sess?.thinkingLevel ?? state.defaultThinkingLevel,
       sess?.mode ?? state.defaultMode,
     ];
@@ -315,12 +333,18 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     {
       name: "model",
       description: "Switch model for active session (Ctrl+P)",
-      argumentHint: "<model-id>",
-      getArgumentCompletions: (prefix): AutocompleteItem[] =>
-        state.models
-          .filter((m) => `${m.id} ${m.label}`.toLowerCase().includes(prefix.toLowerCase()))
+      argumentHint: "<provider/model-id>",
+      getArgumentCompletions: (prefix): AutocompleteItem[] => {
+        const needle = prefix.toLowerCase();
+        return modelsForActiveSession()
+          .filter((m) => `${m.provider}/${m.id} ${m.label}`.toLowerCase().includes(needle))
           .slice(0, 20)
-          .map((m) => ({ value: m.id, label: m.id, description: m.label })),
+          .map((m) => ({
+            value: `${m.provider}/${m.id}`,
+            label: `${m.provider}/${m.id}`,
+            description: m.label,
+          }));
+      },
     },
     {
       name: "agent",
@@ -338,9 +362,9 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     {
       name: "effort",
       description: "Set reasoning effort",
-      argumentHint: "<off|low|medium|high|xhigh>",
+      argumentHint: "<off|minimal|low|medium|high|xhigh|max>",
       getArgumentCompletions: (prefix): AutocompleteItem[] =>
-        ["off", "low", "medium", "high", "xhigh"]
+        ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
           .filter((e) => e.startsWith(prefix.toLowerCase()))
           .map((e) => ({ value: e, label: e })),
     },
@@ -524,11 +548,14 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
 
   const openModelPicker = (): void => {
     const sess = activeSession();
-    const items: SelectItem[] = state.models.map((m) => ({
-      value: `${m.provider}::${m.id}`,
-      label: `${m.id === (sess?.modelId ?? state.defaultModel) ? "● " : "  "}${m.id}`,
-      description: `${m.agentKind} · ${m.label}`,
-    }));
+    const items: SelectItem[] = modelsForActiveSession().map((m) => {
+      const active = m.id === sess?.modelId && (!sess?.provider || m.provider === sess.provider);
+      return {
+        value: `${m.provider}::${m.id}`,
+        label: `${active ? "● " : "  "}${m.provider}/${m.id}`,
+        description: `${m.agentKind} · ${m.label}`,
+      };
+    });
     if (items.length === 0) {
       addInfo("No models discovered yet.");
       return;
@@ -540,7 +567,9 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         theme,
         (it) => {
           closeOverlay();
-          const [provider, modelId] = it.value.split("::");
+          const sep = it.value.indexOf("::");
+          const provider = sep !== -1 ? it.value.slice(0, sep) : "";
+          const modelId = sep !== -1 ? it.value.slice(sep + 2) : it.value;
           if (provider && modelId) {
             send({
               type: "model_set",
@@ -548,7 +577,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
               modelId,
               sessionId: state.activeSessionId,
             });
-            state.notice = `model → ${modelId}`;
+            state.notice = `model → ${provider}/${modelId}`;
             updateChrome();
             tui.requestRender();
           }
@@ -815,15 +844,35 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         return;
       case "/model":
         if (argStr) {
-          const hit = state.models.find(
-            (m) => m.id === argStr || m.id.toLowerCase().includes(argStr.toLowerCase()),
-          );
-          send({
-            type: "model_set",
-            provider: hit?.provider ?? activeSession()?.agentKind ?? state.defaultAgent,
-            modelId: hit?.id ?? argStr,
-            sessionId: state.activeSessionId,
-          });
+          const needle = argStr.toLowerCase();
+          const scoped = modelsForActiveSession();
+          const hit =
+            scoped.find((m) => `${m.provider}/${m.id}`.toLowerCase() === needle) ??
+            scoped.find((m) => m.id.toLowerCase() === needle) ??
+            scoped.find((m) => `${m.provider}/${m.id}`.toLowerCase().includes(needle));
+          if (hit) {
+            send({
+              type: "model_set",
+              provider: hit.provider,
+              modelId: hit.id,
+              sessionId: state.activeSessionId,
+            });
+          } else if (argStr.includes("/")) {
+            const slash = argStr.indexOf("/");
+            send({
+              type: "model_set",
+              provider: argStr.slice(0, slash),
+              modelId: argStr.slice(slash + 1),
+              sessionId: state.activeSessionId,
+            });
+          } else {
+            send({
+              type: "model_set",
+              provider: activeSession()?.provider ?? "",
+              modelId: argStr,
+              sessionId: state.activeSessionId,
+            });
+          }
         } else {
           openModelPicker();
         }
@@ -836,24 +885,24 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         }
         return;
       case "/effort":
-        if (["off", "low", "medium", "high", "xhigh"].includes(argStr)) {
+        if (["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(argStr)) {
           send({
             type: "model_set",
-            provider: activeSession()?.agentKind ?? state.defaultAgent,
-            modelId: activeSession()?.modelId ?? state.defaultModel,
+            provider: activeSession()?.provider ?? "",
+            modelId: activeSession()?.modelId ?? "",
             thinkingLevel: argStr,
             sessionId: state.activeSessionId,
           });
         } else {
-          addInfo("Usage: /effort <off|low|medium|high|xhigh>");
+          addInfo("Usage: /effort <off|minimal|low|medium|high|xhigh|max>");
         }
         return;
       case "/mode":
         if (["plan", "accept-edits", "auto"].includes(argStr)) {
           send({
             type: "model_set",
-            provider: activeSession()?.agentKind ?? state.defaultAgent,
-            modelId: activeSession()?.modelId ?? state.defaultModel,
+            provider: activeSession()?.provider ?? "",
+            modelId: activeSession()?.modelId ?? "",
             mode: argStr as ExecutionMode,
             sessionId: state.activeSessionId,
           });

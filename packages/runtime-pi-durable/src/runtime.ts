@@ -295,6 +295,10 @@ export class PiDurableRuntime implements DurableRuntime {
     this.harness?.resume();
   }
 
+  private resolveModels(): Models {
+    return typeof this.opts.models === "function" ? this.opts.models() : this.opts.models;
+  }
+
   async close(): Promise<void> {
     for (const stop of this.activeStreams.values()) {
       try {
@@ -306,6 +310,10 @@ export class PiDurableRuntime implements DurableRuntime {
     this.activeStreams.clear();
     this.conversations.clear();
     this.signalWaiters.clear();
+    const models = this.resolveModels() as { settleCredentialWrites?: () => Promise<void> };
+    if (typeof models?.settleCredentialWrites === "function") {
+      await models.settleCredentialWrites().catch(() => {});
+    }
     if (this.harness) {
       await this.harness.close(BACKGROUND_CONTEXT);
       this.harness = undefined;
@@ -328,7 +336,11 @@ export class PiDurableRuntime implements DurableRuntime {
       },
     });
     const currentAgent = await conv.agent(BACKGROUND_CONTEXT);
-    if (!currentAgent.model && this.opts.defaultModel) {
+    const models = this.resolveModels();
+    const hasValidModel =
+      currentAgent.model !== undefined &&
+      Boolean(models.getModel(currentAgent.model.provider, currentAgent.model.modelId));
+    if (!hasValidModel && this.opts.defaultModel) {
       await conv.configure(
         {
           model: this.opts.defaultModel,
@@ -403,6 +415,23 @@ export class PiDurableRuntime implements DurableRuntime {
     if (conv) await conv.abort(BACKGROUND_CONTEXT);
   }
 
+  async compact(sessionId: string): Promise<void> {
+    const conv = await this.ensureConversation(sessionId);
+    await conv.compact(undefined, BACKGROUND_CONTEXT);
+  }
+
+  async getAgentConfig(sessionId: string): Promise<{
+    model?: { provider: string; modelId: string };
+    thinkingLevel?: string;
+  }> {
+    const conv = await this.ensureConversation(sessionId);
+    const agent = await conv.agent(BACKGROUND_CONTEXT);
+    return {
+      ...(agent.model ? { model: agent.model } : {}),
+      ...(agent.thinkingLevel ? { thinkingLevel: agent.thinkingLevel } : {}),
+    };
+  }
+
   async reset(sessionId: string): Promise<void> {
     const conv = await this.ensureConversation(sessionId);
     await conv.reset(undefined, BACKGROUND_CONTEXT);
@@ -416,6 +445,14 @@ export class PiDurableRuntime implements DurableRuntime {
       instructions?: string;
     },
   ): Promise<void> {
+    if (opts.model) {
+      const resolved = this.resolveModels().getModel(opts.model.provider, opts.model.modelId);
+      if (!resolved) {
+        throw new Error(
+          `Model not found in pi-durable runtime: ${opts.model.provider}/${opts.model.modelId}`,
+        );
+      }
+    }
     const conv = await this.ensureConversation(sessionId);
     await conv.configure(
       {

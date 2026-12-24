@@ -118,13 +118,13 @@ async function runUnifiedAde(opts: {
 export async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--version") || args.includes("-v")) {
-    console.log("keel 0.5.0");
+    console.log("keel 0.5.1");
     return;
   }
   if (args.includes("--help") || args.includes("-h") || args[0] === "help") {
     console.log(
       [
-        "keel 0.5.0 — Unified pi-style multi-agent ADE (inline CLI + LAN daemon + local voice)",
+        "keel 0.5.1 — Unified pi-style multi-agent ADE (inline CLI + LAN daemon + local voice)",
         "",
         "Usage:",
         "  keel [workspace-dir] [--workspace <dir>] [--host <ip>] [--port <n>] [--no-voice]",

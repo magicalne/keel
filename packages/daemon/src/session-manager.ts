@@ -38,6 +38,7 @@ export interface SessionManagerOptions {
   dataDir: string;
   keel: KeelInstance;
   hostConfig: KeelHostConfig;
+  metaModel?: { provider: string; modelId: string };
   repoRegistry?: RepoRegistryLike;
   workspaceRefs?: Map<string, WorkspaceRef>;
   onChange?: () => void;
@@ -79,21 +80,41 @@ export class SessionManager {
   private ensureMetaSession(): SessionRecord {
     const existing = this.sessions.get("meta");
     if (existing) {
+      let dirty = false;
+      if (existing.agentKind !== "pi-durable") {
+        existing.agentKind = "pi-durable";
+        dirty = true;
+      }
+      if (
+        this.opts.metaModel &&
+        (!existing.provider ||
+          existing.provider === "agy" ||
+          existing.modelId === "gemini-helium-low" ||
+          !existing.modelId)
+      ) {
+        existing.provider = this.opts.metaModel.provider;
+        existing.modelId = this.opts.metaModel.modelId;
+        dirty = true;
+      }
       const activeRepo = this.opts.repoRegistry?.getActive();
       if (activeRepo) {
         existing.repoId = activeRepo.id;
         existing.repoName = activeRepo.name;
         existing.cwd = activeRepo.path;
       }
+      if (dirty) this.save();
       return existing;
     }
     const now = Date.now();
     const activeRepo = this.opts.repoRegistry?.getActive();
+    const provider = this.opts.metaModel?.provider ?? this.opts.hostConfig.metaProvider;
+    const modelId = this.opts.metaModel?.modelId ?? this.opts.hostConfig.metaModel ?? "";
     const meta: SessionRecord = {
       id: "meta",
       title: "Meta Coordinator",
-      agentKind: this.opts.hostConfig.defaultAgent ?? "agy",
-      modelId: this.opts.hostConfig.defaultModel ?? "gemini-helium-low",
+      agentKind: "pi-durable",
+      ...(provider ? { provider } : {}),
+      modelId,
       thinkingLevel: this.opts.hostConfig.defaultThinkingLevel ?? "off",
       mode: this.opts.hostConfig.defaultMode ?? "accept-edits",
       ...(activeRepo ? { repoId: activeRepo.id, repoName: activeRepo.name } : {}),
@@ -233,9 +254,6 @@ export class SessionManager {
   }
 
   private defaultModelForAgent(kind: string): string {
-    if (this.opts.hostConfig.defaultAgent === kind && this.opts.hostConfig.defaultModel) {
-      return this.opts.hostConfig.defaultModel;
-    }
     return kind === "agy" ? "gemini-helium-low" : "default";
   }
 
@@ -372,12 +390,18 @@ export class SessionManager {
     const msgId = `a-${randomUUID().slice(0, 8)}`;
     this.streamBuffers.set(sessionId, { id: msgId, text: "" });
 
+    const modelArg =
+      rec.modelId && rec.modelId !== "default"
+        ? rec.agentKind === "pi" && rec.provider && !rec.modelId.includes("/")
+          ? `${rec.provider}/${rec.modelId}`
+          : rec.modelId
+        : undefined;
     const handle = await adapter.spawn({
       taskId: rec.taskId ?? sessionId,
       rootTaskId: rec.taskId ?? sessionId,
       cwd: rec.cwd,
       prompt: text,
-      model: rec.modelId && rec.modelId !== "default" ? rec.modelId : undefined,
+      model: modelArg,
       mode: rec.mode === "plan" ? "plan" : "accept-edits",
       onEvent: (ev) => {
         if (ev.type === "text_delta") {
@@ -493,30 +517,60 @@ export class SessionManager {
   ): Promise<SessionRecord> {
     const id = sessionId ?? this.activeSessionId;
     const rec = this.sessions.get(id) ?? this.ensureMetaSession();
-    if (patch.modelId) rec.modelId = patch.modelId;
-    if (patch.thinkingLevel) rec.thinkingLevel = patch.thinkingLevel;
-    if (patch.mode) rec.mode = patch.mode;
-    rec.updatedAt = Date.now();
 
-    if (id === "meta" && this.opts.keel.runtime) {
-      await this.opts.keel.runtime.configure(this.opts.keel.metaSessionId, {
-        ...(patch.provider && patch.modelId
-          ? { model: { provider: patch.provider, modelId: patch.modelId } }
-          : {}),
-        ...(patch.thinkingLevel ? { thinkingLevel: patch.thinkingLevel } : {}),
-      });
+    let nextProvider =
+      patch.provider && patch.provider !== "pi-durable" ? patch.provider.trim() : undefined;
+    let nextModelId = patch.modelId?.trim() || undefined;
+    if (nextModelId?.includes("/") && !nextProvider) {
+      const idx = nextModelId.indexOf("/");
+      nextProvider = nextModelId.slice(0, idx);
+      nextModelId = nextModelId.slice(idx + 1);
+    } else if (nextProvider && nextModelId && nextModelId.startsWith(`${nextProvider}/`)) {
+      nextModelId = nextModelId.slice(nextProvider.length + 1);
+    }
+
+    if (id === "meta") {
+      const finalProvider = nextProvider ?? rec.provider;
+      const finalModelId = nextModelId ?? rec.modelId;
+      if (this.opts.keel.runtime) {
+        await this.opts.keel.runtime.configure(this.opts.keel.metaSessionId, {
+          ...(finalProvider && finalModelId
+            ? { model: { provider: finalProvider, modelId: finalModelId } }
+            : {}),
+          ...(patch.thinkingLevel ? { thinkingLevel: patch.thinkingLevel } : {}),
+        });
+      }
+      if (finalProvider) rec.provider = finalProvider;
+      if (finalModelId) rec.modelId = finalModelId;
+      if (patch.thinkingLevel) rec.thinkingLevel = patch.thinkingLevel;
+      if (patch.mode) rec.mode = patch.mode;
+      if (finalProvider) this.opts.hostConfig.metaProvider = finalProvider;
+      if (finalModelId) {
+        this.opts.hostConfig.metaModel = finalModelId;
+        this.opts.hostConfig.defaultModel = finalProvider
+          ? `${finalProvider}/${finalModelId}`
+          : finalModelId;
+      }
+      if (patch.thinkingLevel) this.opts.hostConfig.defaultThinkingLevel = patch.thinkingLevel;
+      if (patch.mode) this.opts.hostConfig.defaultMode = patch.mode;
     } else {
+      if (nextProvider) rec.provider = nextProvider;
+      if (nextModelId) rec.modelId = nextModelId;
+      if (patch.thinkingLevel) rec.thinkingLevel = patch.thinkingLevel;
+      if (patch.mode) rec.mode = patch.mode;
       const h = this.handles.get(id);
       if (h) {
         if (h.adapter instanceof AgyAgentAdapter) {
-          if (patch.modelId) h.adapter.setModel(h.handleId, patch.modelId);
+          if (nextModelId) h.adapter.setModel(h.handleId, nextModelId);
           if (patch.mode) h.adapter.setMode(h.handleId, patch.mode);
         } else if (h.adapter instanceof PiAgentAdapter) {
-          if (patch.provider && patch.modelId) {
-            const rawModel = patch.modelId.includes("/")
-              ? patch.modelId.slice(patch.modelId.indexOf("/") + 1)
-              : patch.modelId;
-            await h.adapter.setModel(h.handleId, patch.provider, rawModel);
+          const finalProvider = rec.provider;
+          const finalModelId = rec.modelId;
+          if (finalProvider && finalModelId && finalModelId !== "default") {
+            const rawModel = finalModelId.includes("/")
+              ? finalModelId.slice(finalModelId.indexOf("/") + 1)
+              : finalModelId;
+            await h.adapter.setModel(h.handleId, finalProvider, rawModel);
           }
           if (patch.thinkingLevel) {
             await h.adapter.setThinkingLevel(h.handleId, patch.thinkingLevel);
@@ -525,6 +579,7 @@ export class SessionManager {
       }
     }
 
+    rec.updatedAt = Date.now();
     this.save();
     this.emitChange();
     return { ...rec };
@@ -532,6 +587,9 @@ export class SessionManager {
 
   async reset(sessionId?: string): Promise<void> {
     const id = sessionId ?? this.activeSessionId;
+    if (id === "meta" && this.opts.keel.runtime) {
+      await this.opts.keel.runtime.reset(this.opts.keel.metaSessionId);
+    }
     const h = this.handles.get(id);
     if (h) {
       await h.adapter.terminate(h.handleId);
@@ -544,6 +602,10 @@ export class SessionManager {
 
   async compact(sessionId?: string): Promise<string> {
     const id = sessionId ?? this.activeSessionId;
+    if (id === "meta" && this.opts.keel.runtime?.compact) {
+      await this.opts.keel.runtime.compact(this.opts.keel.metaSessionId);
+      return "Compacted Meta Coordinator (pi-durable) context.";
+    }
     const h = this.handles.get(id);
     if (h && h.adapter instanceof PiAgentAdapter) {
       await h.adapter.compact(h.handleId);

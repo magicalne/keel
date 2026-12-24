@@ -24,6 +24,7 @@ export interface BuiltinToolsOptions {
   /** @deprecated Prefer `workspaceDir` + `repoRegistry`. */
   defaultRepoPath?: string;
   defaultWorkspaceKind?: string;
+  defaultAdapter?: () => string;
   onSpawnWorker?: (opts: {
     taskId: string;
     rootTaskId: string;
@@ -61,7 +62,7 @@ export function createBuiltinTools(opts: BuiltinToolsOptions): {
       required: ["title", "prompt"],
     },
     async execute(args, ctx) {
-      const adapterKind = String(args.adapter ?? "agy");
+      const adapterKind = String(args.adapter ?? opts.defaultAdapter?.() ?? "pi");
       const title = String(args.title);
       const prompt = String(args.prompt);
       const parentTaskId = args.parentTaskId ? String(args.parentTaskId) : undefined;

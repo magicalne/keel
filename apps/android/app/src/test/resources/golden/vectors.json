@@ -324,8 +324,9 @@
           {
             "id": "meta",
             "title": "Meta Coordinator",
-            "agentKind": "agy",
-            "modelId": "gemini-helium-low",
+            "agentKind": "pi-durable",
+            "provider": "anthropic",
+            "modelId": "claude-haiku-4-5",
             "thinkingLevel": "off",
             "mode": "accept-edits",
             "repoId": "repo-keel-1",
@@ -339,6 +340,13 @@
         ],
         "models": [
           {
+            "provider": "anthropic",
+            "id": "claude-haiku-4-5",
+            "label": "Claude Haiku 4.5",
+            "agentKind": "pi-durable",
+            "thinking": true
+          },
+          {
             "provider": "agy",
             "id": "gemini-helium-low",
             "label": "Gemini Helium (Low)",
@@ -348,14 +356,20 @@
         ],
         "agents": [
           {
+            "kind": "pi",
+            "label": "Pi Coding Agent (pi)",
+            "available": true,
+            "defaultModel": "default"
+          },
+          {
             "kind": "agy",
             "label": "Antigravity CLI (agy)",
             "available": true,
             "defaultModel": "gemini-helium-low"
           }
         ],
-        "defaultAgent": "agy",
-        "defaultModel": "gemini-helium-low",
+        "defaultAgent": "pi",
+        "defaultModel": "anthropic/claude-haiku-4-5",
         "defaultThinkingLevel": "off",
         "defaultMode": "accept-edits",
         "ttsMuted": false,
@@ -482,8 +496,9 @@
           {
             "id": "meta",
             "title": "Meta Coordinator",
-            "agentKind": "agy",
-            "modelId": "gemini-helium-low",
+            "agentKind": "pi-durable",
+            "provider": "anthropic",
+            "modelId": "claude-haiku-4-5",
             "thinkingLevel": "off",
             "mode": "accept-edits",
             "repoId": "repo-keel-1",
@@ -497,6 +512,13 @@
         ],
         "models": [
           {
+            "provider": "anthropic",
+            "id": "claude-haiku-4-5",
+            "label": "Claude Haiku 4.5",
+            "agentKind": "pi-durable",
+            "thinking": true
+          },
+          {
             "provider": "agy",
             "id": "gemini-helium-low",
             "label": "Gemini Helium (Low)",
@@ -506,14 +528,20 @@
         ],
         "agents": [
           {
+            "kind": "pi",
+            "label": "Pi Coding Agent (pi)",
+            "available": true,
+            "defaultModel": "default"
+          },
+          {
             "kind": "agy",
             "label": "Antigravity CLI (agy)",
             "available": true,
             "defaultModel": "gemini-helium-low"
           }
         ],
-        "defaultAgent": "agy",
-        "defaultModel": "gemini-helium-low",
+        "defaultAgent": "pi",
+        "defaultModel": "anthropic/claude-haiku-4-5",
         "defaultThinkingLevel": "off",
         "defaultMode": "accept-edits",
         "ttsMuted": false,

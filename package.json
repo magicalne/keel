@@ -1,7 +1,7 @@
 {
   "name": "keel",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "MIT",
   "description": "Event-driven, durable multi-agent control-plane framework.",
   "type": "module",

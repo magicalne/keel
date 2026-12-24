@@ -515,6 +515,8 @@ private fun KeelAppRoot(store: ConnectionsStore) {
       if (showModelSheet) {
         val sess = state.activeSession
         ModelConfigSheet(
+          activeProvider = sess?.provider,
+          activeAgentKind = sess?.agentKind ?: "pi-durable",
           activeModelId = sess?.modelId ?: state.defaultModel,
           activeEffort = sess?.thinkingLevel ?: state.defaultThinkingLevel,
           activeMode = sess?.mode ?: state.defaultMode,
@@ -533,8 +535,8 @@ private fun KeelAppRoot(store: ConnectionsStore) {
           onSelectEffort = { effort ->
             client.send(
               ClientCommandDto.ModelSet(
-                provider = sess?.agentKind ?: state.defaultAgent,
-                modelId = sess?.modelId ?: state.defaultModel,
+                provider = sess?.provider ?: "",
+                modelId = sess?.modelId ?: "",
                 thinkingLevel = effort,
                 sessionId = state.activeSessionId,
               ),
@@ -543,8 +545,8 @@ private fun KeelAppRoot(store: ConnectionsStore) {
           onSelectMode = { mode ->
             client.send(
               ClientCommandDto.ModelSet(
-                provider = sess?.agentKind ?: state.defaultAgent,
-                modelId = sess?.modelId ?: state.defaultModel,
+                provider = sess?.provider ?: "",
+                modelId = sess?.modelId ?: "",
                 mode = mode,
                 sessionId = state.activeSessionId,
               ),

@@ -13,6 +13,8 @@ export interface KeelHostConfig {
   machine: string;
   defaultProfile: string;
   defaultAgent?: string;
+  metaProvider?: string;
+  metaModel?: string;
   defaultModel?: string;
   defaultThinkingLevel?: ThinkingEffort;
   defaultMode?: ExecutionMode;
@@ -30,8 +32,7 @@ export function loadOrCreateHostConfig(dir = keelDir()): KeelHostConfig {
     token: randomBytes(32).toString("hex"),
     machine: hostname(),
     defaultProfile: "personal-ade",
-    defaultAgent: "agy",
-    defaultModel: "gemini-helium-low",
+    defaultAgent: "pi",
     defaultThinkingLevel: "off",
     defaultMode: "accept-edits",
     ttsProvider: "auto",

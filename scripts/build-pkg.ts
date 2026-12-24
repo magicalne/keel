@@ -75,6 +75,11 @@ const dependencies: Record<string, string> = {
     "@earendil-works/pi-ai",
     "packages/daemon/package.json",
   ),
+  "@earendil-works/pi-coding-agent": requireDep(
+    runtimePkg,
+    "@earendil-works/pi-coding-agent",
+    "packages/runtime-pi-durable/package.json",
+  ),
   "@earendil-works/pi-durable": requireDep(
     runtimePkg,
     "@earendil-works/pi-durable",
@@ -127,6 +132,8 @@ const bundles: Array<{ entry: string; out: string; externals: string[] }> = [
       "@earendil-works/chord/*",
       "@earendil-works/pi-ai",
       "@earendil-works/pi-ai/*",
+      "@earendil-works/pi-coding-agent",
+      "@earendil-works/pi-coding-agent/*",
       "@earendil-works/pi-durable",
       "@earendil-works/pi-durable/*",
       "@earendil-works/pi-schema",

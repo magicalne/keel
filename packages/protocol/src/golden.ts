@@ -122,8 +122,9 @@ export function buildGoldenVectors(): GoldenVectors {
   const sampleSession = {
     id: "meta",
     title: "Meta Coordinator",
-    agentKind: "agy",
-    modelId: "gemini-helium-low",
+    agentKind: "pi-durable",
+    provider: "anthropic",
+    modelId: "claude-haiku-4-5",
     thinkingLevel: "off" as const,
     mode: "accept-edits" as const,
     repoId: "repo-keel-1",
@@ -136,11 +137,26 @@ export function buildGoldenVectors(): GoldenVectors {
   };
 
   const sampleModel = {
+    provider: "anthropic",
+    id: "claude-haiku-4-5",
+    label: "Claude Haiku 4.5",
+    agentKind: "pi-durable",
+    thinking: true,
+  };
+
+  const sampleWorkerModel = {
     provider: "agy",
     id: "gemini-helium-low",
     label: "Gemini Helium (Low)",
     agentKind: "agy",
     thinking: false,
+  };
+
+  const samplePiAgent = {
+    kind: "pi",
+    label: "Pi Coding Agent (pi)",
+    available: true,
+    defaultModel: "default",
   };
 
   const sampleAgent = {
@@ -173,10 +189,10 @@ export function buildGoldenVectors(): GoldenVectors {
     voiceReady: true,
     activeSessionId: "meta",
     sessions: [sampleSession],
-    models: [sampleModel],
-    agents: [sampleAgent],
-    defaultAgent: "agy",
-    defaultModel: "gemini-helium-low",
+    models: [sampleModel, sampleWorkerModel],
+    agents: [samplePiAgent, sampleAgent],
+    defaultAgent: "pi",
+    defaultModel: "anthropic/claude-haiku-4-5",
     defaultThinkingLevel: "off",
     defaultMode: "accept-edits",
     ttsMuted: false,

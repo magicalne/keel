@@ -1,5 +1,6 @@
 /**
- * Live discovery of installed coding agent CLIs (`agy`, `pi`) and their models.
+ * Live discovery of embedded pi-durable coordinator models plus installed
+ * coding agent worker CLIs (`pi`, `agy`) and their models.
  * Keeps UI completely decoupled from agent-specific model lists or flags.
  */
 
@@ -9,6 +10,7 @@ import { promisify } from "node:util";
 import { DEFAULT_AGY_MODELS, resolveAgyBinary } from "@keel/adapter-agy";
 import { resolvePiBinary } from "@keel/adapter-pi";
 import type { AgentRuntimeInfo, ModelInfo } from "@keel/protocol";
+import { type PiModelRecordLike, listPiModels } from "@keel/runtime-pi-durable";
 
 const execFileAsync = promisify(execFile);
 
@@ -56,7 +58,7 @@ async function listAgyModels(bin: string): Promise<ModelInfo[]> {
   }));
 }
 
-async function listPiModels(bin: string): Promise<ModelInfo[]> {
+async function listPiModelsCli(bin: string): Promise<ModelInfo[]> {
   try {
     const { stdout } = await execFileAsync(bin, ["--list-models"], { timeout: 5000 });
     const parsed: ModelInfo[] = [];
@@ -68,10 +70,9 @@ async function listPiModels(bin: string): Promise<ModelInfo[]> {
       const modelId = cols[1];
       if (!provider || !modelId) continue;
       const thinking = cols[4]?.toLowerCase() === "yes";
-      const id = `${provider}/${modelId}`;
       parsed.push({
         provider,
-        id,
+        id: modelId,
         label: `${modelId} (${provider})`,
         agentKind: "pi",
         thinking,
@@ -86,6 +87,8 @@ async function listPiModels(bin: string): Promise<ModelInfo[]> {
 export async function discoverAgentsAndModels(opts?: {
   agyBin?: string;
   piBin?: string;
+  piModelRuntime?: { getAvailable?(): Promise<readonly PiModelRecordLike[]> };
+  cwd?: string;
   skipLiveProbe?: boolean;
 }): Promise<{ agents: AgentRuntimeInfo[]; models: ModelInfo[] }> {
   const agyBin = opts?.agyBin ?? process.env.KEEL_AGY_BIN ?? resolveAgyBinary();
@@ -95,53 +98,70 @@ export async function discoverAgentsAndModels(opts?: {
     return {
       agents: [
         {
+          kind: "pi",
+          label: "Pi Coding Agent (pi)",
+          available: true,
+          defaultModel: "claude-haiku-4-5",
+        },
+        {
           kind: "agy",
           label: "Antigravity CLI (agy)",
           available: true,
           defaultModel: "gemini-helium-low",
         },
-        { kind: "pi", label: "Pi Coding Agent (pi)", available: true, defaultModel: "default" },
       ],
-      models: DEFAULT_AGY_MODELS.map((m) => ({
-        provider: "agy",
-        id: m.id,
-        label: m.label,
-        agentKind: "agy",
-        thinking: true,
-      })),
+      models: [
+        {
+          provider: "anthropic",
+          id: "claude-haiku-4-5",
+          label: "Claude Haiku 4.5",
+          agentKind: "pi-durable",
+          thinking: true,
+        },
+        {
+          provider: "anthropic",
+          id: "claude-sonnet-5",
+          label: "Claude Sonnet 5",
+          agentKind: "pi-durable",
+          thinking: true,
+        },
+        ...DEFAULT_AGY_MODELS.map((m) => ({
+          provider: "agy",
+          id: m.id,
+          label: m.label,
+          agentKind: "agy",
+          thinking: true,
+        })),
+      ],
     };
   }
 
   const [hasAgy, hasPi] = await Promise.all([probeExecutable(agyBin), probeExecutable(piBin)]);
-  const [agyModels, piModels] = await Promise.all([
-    hasAgy
-      ? listAgyModels(agyBin)
-      : Promise.resolve(
-          DEFAULT_AGY_MODELS.map((m) => ({
-            provider: "agy",
-            id: m.id,
-            label: m.label,
-            agentKind: "agy",
-            thinking: true,
-          })),
-        ),
-    hasPi ? listPiModels(piBin) : Promise.resolve([]),
+  const [piDurableModels, agyModels] = await Promise.all([
+    opts?.piModelRuntime
+      ? listPiModels(opts.piModelRuntime, { cwd: opts.cwd })
+      : hasPi
+        ? listPiModelsCli(piBin)
+        : Promise.resolve([]),
+    hasAgy ? listAgyModels(agyBin) : Promise.resolve([]),
   ]);
 
   const agents: AgentRuntimeInfo[] = [
+    {
+      kind: "pi",
+      label: "Pi Coding Agent (pi)",
+      available: hasPi,
+      defaultModel: piDurableModels[0]
+        ? `${piDurableModels[0].provider}/${piDurableModels[0].id}`
+        : "default",
+    },
     {
       kind: "agy",
       label: "Antigravity CLI (agy)",
       available: hasAgy,
       defaultModel: agyModels[0]?.id ?? "gemini-helium-low",
     },
-    {
-      kind: "pi",
-      label: "Pi Coding Agent (pi)",
-      available: hasPi,
-      defaultModel: piModels[0]?.id ?? "default",
-    },
   ];
 
-  return { agents, models: [...agyModels, ...piModels] };
+  return { agents, models: [...piDurableModels, ...agyModels] };
 }

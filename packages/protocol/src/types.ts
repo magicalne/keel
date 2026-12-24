@@ -57,7 +57,7 @@ export type VoiceMode = "vad" | "ptt";
 
 export type ExecutionMode = "plan" | "accept-edits" | "auto";
 
-export type ThinkingEffort = "off" | "low" | "medium" | "high" | "xhigh";
+export type ThinkingEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export type ShipAction = "commit" | "push" | "pr";
 
@@ -80,6 +80,7 @@ export interface SessionRecord {
   id: string;
   title: string;
   agentKind: string;
+  provider?: string;
   modelId: string;
   thinkingLevel: ThinkingEffort;
   mode: ExecutionMode;

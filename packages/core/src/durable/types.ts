@@ -67,6 +67,7 @@ export interface DurableRuntime {
   submit(sessionId: string, input: DurableSubmitInput): Promise<DurableSubmitResult>;
   signal(key: string, payload: Record<string, unknown>): Promise<{ status: DurableSignalStatus }>;
   abort(sessionId: string): Promise<void>;
+  compact?(sessionId: string): Promise<void>;
   reset(sessionId: string): Promise<void>;
   configure(
     sessionId: string,

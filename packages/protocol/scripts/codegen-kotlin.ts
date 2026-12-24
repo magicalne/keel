@@ -145,6 +145,7 @@ data class SessionRecordDto(
   val id: String,
   val title: String,
   val agentKind: String,
+  val provider: String? = null,
   val modelId: String,
   val thinkingLevel: String,
   val mode: String,

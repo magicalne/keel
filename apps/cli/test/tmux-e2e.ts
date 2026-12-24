@@ -84,6 +84,7 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
     dataDir,
     keel,
     hostConfig,
+    metaModel: { provider: "anthropic", modelId: "claude-haiku-4-5" },
     repoRegistry,
     onChange: () => daemonRef.current?.broadcastSnapshot(),
   });
@@ -99,24 +100,35 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
     modelCatalog: {
       agents: [
         {
+          kind: "pi",
+          label: "Pi Coding Agent",
+          available: true,
+          defaultModel: "anthropic/claude-haiku-4-5",
+        },
+        {
           kind: "agy",
           label: "Antigravity CLI",
           available: true,
           defaultModel: "gemini-helium-low",
         },
-        { kind: "pi", label: "Pi Coding Agent", available: true, defaultModel: "default" },
       ],
       models: [
+        {
+          provider: "anthropic",
+          id: "claude-haiku-4-5",
+          label: "Claude Haiku 4.5",
+          agentKind: "pi-durable",
+        },
+        {
+          provider: "anthropic",
+          id: "claude-sonnet-5",
+          label: "Claude Sonnet 5",
+          agentKind: "pi-durable",
+        },
         {
           provider: "agy",
           id: "gemini-helium-low",
           label: "Gemini Helium (Low)",
-          agentKind: "agy",
-        },
-        {
-          provider: "agy",
-          id: "gemini-4-neon-medium",
-          label: "Gemini Neon (Medium)",
           agentKind: "agy",
         },
       ],
@@ -215,7 +227,7 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
       await Bun.sleep(150);
     }
 
-    // 4. `/model` picker selects Neon Medium and updates footer
+    // 4. `/model` picker selects pi-durable Sonnet and updates footer
     if (cols >= 110) {
       tmux("send-keys", "-t", session, "/model", "Enter");
       const mPane = await waitForPane(session, "Select Model");
@@ -223,8 +235,8 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
         throw new Error(`/model picker did not open:\n${mPane}`);
       }
       tmux("send-keys", "-t", session, "Down", "Enter");
-      const afterModel = await waitForPane(session, "gemini-4-neon-medium");
-      if (!afterModel.includes("gemini-4-neon-medium")) {
+      const afterModel = await waitForPane(session, "anthropic/claude-sonnet-5");
+      if (!afterModel.includes("anthropic/claude-sonnet-5")) {
         throw new Error(`Model footer did not update:\n${afterModel}`);
       }
 

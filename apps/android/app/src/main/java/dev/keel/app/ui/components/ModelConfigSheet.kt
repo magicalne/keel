@@ -43,6 +43,8 @@ import dev.keel.app.ui.theme.KeelIcons
 
 @Composable
 fun ModelConfigSheet(
+  activeProvider: String?,
+  activeAgentKind: String,
   activeModelId: String,
   activeEffort: String,
   activeMode: String,
@@ -60,10 +62,20 @@ fun ModelConfigSheet(
   val cs = MaterialTheme.colorScheme
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var query by remember { mutableStateOf("") }
-  val filtered = remember(models, query) {
+  val scopedModels = remember(models, activeAgentKind) {
+    val match = if (activeAgentKind == "agy") {
+      models.filter { it.agentKind == "agy" }
+    } else {
+      models.filter { it.agentKind == "pi-durable" || it.agentKind == "pi" }
+    }
+    if (match.isNotEmpty()) match else models
+  }
+  val filtered = remember(scopedModels, query) {
     val q = query.trim().lowercase()
-    if (q.isEmpty()) models.take(24)
-    else models.filter { it.id.lowercase().contains(q) || it.label.lowercase().contains(q) }.take(24)
+    if (q.isEmpty()) scopedModels.take(24)
+    else scopedModels.filter {
+      "${it.provider}/${it.id}".lowercase().contains(q) || it.label.lowercase().contains(q)
+    }.take(24)
   }
 
   ModalBottomSheet(
@@ -224,7 +236,7 @@ fun ModelConfigSheet(
       Spacer(Modifier.height(8.dp))
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (m in filtered) {
-          val active = m.id == activeModelId
+          val active = m.id == activeModelId && (activeProvider == null || m.provider == activeProvider)
           Surface(
             onClick = {
               onSelectModel(m.provider, m.id)
@@ -236,7 +248,7 @@ fun ModelConfigSheet(
           ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
               Text(
-                text = m.id,
+                text = "${m.provider}/${m.id}",
                 style = MaterialTheme.typography.titleSmallEmphasized,
                 color = if (active) cs.onPrimaryContainer else cs.onSurface,
                 fontFamily = FontFamily.Monospace,

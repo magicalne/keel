@@ -199,6 +199,7 @@ export class KeelDaemon {
   buildSnapshot(): StateSnapshot {
     const snap = this.opts.keel.projections.buildSnapshot(this.opts.keel.profileId);
     const activeSessionId = this.opts.sessionManager?.getActiveId() ?? "meta";
+    const metaSession = this.opts.sessionManager?.get("meta");
     const chatPage = this.opts.sessionManager
       ? this.opts.keel.store.listChatEntries(this.opts.keel.profileId, {
           sessionId: activeSessionId,
@@ -221,8 +222,12 @@ export class KeelDaemon {
       ...(this.opts.modelCatalog
         ? { models: this.opts.modelCatalog.models, agents: this.opts.modelCatalog.agents }
         : {}),
-      defaultAgent: this.opts.hostConfig?.defaultAgent ?? "agy",
-      defaultModel: this.opts.hostConfig?.defaultModel ?? "gemini-helium-low",
+      defaultAgent: this.opts.hostConfig?.defaultAgent ?? "pi",
+      defaultModel: metaSession?.modelId
+        ? metaSession.provider
+          ? `${metaSession.provider}/${metaSession.modelId}`
+          : metaSession.modelId
+        : (this.opts.hostConfig?.metaModel ?? this.opts.hostConfig?.defaultModel ?? ""),
       defaultThinkingLevel: this.opts.hostConfig?.defaultThinkingLevel ?? "off",
       defaultMode: this.opts.hostConfig?.defaultMode ?? "accept-edits",
       ttsMuted: this.opts.hostConfig?.ttsMuted ?? false,
@@ -281,7 +286,7 @@ export class KeelDaemon {
         ok: true,
         profileId: this.opts.keel.profileId,
         machine: this.opts.machine,
-        version: this.opts.version ?? "0.5.0",
+        version: this.opts.version ?? "0.5.1",
         activeTasks,
         pendingApprovals,
         voiceReady: this.opts.voice?.ready() ?? false,
@@ -391,7 +396,7 @@ export class KeelDaemon {
           type: "hello_ok",
           profileId: this.opts.keel.profileId,
           machine: this.opts.machine,
-          version: this.opts.version ?? "0.5.0",
+          version: this.opts.version ?? "0.5.1",
           voiceReady: this.opts.voice?.ready() ?? false,
           snapshot: this.buildSnapshot(),
         });
@@ -515,11 +520,8 @@ export class KeelDaemon {
             thinkingLevel: cmd.thinkingLevel,
           });
         }
-        if (this.opts.hostConfig) {
-          if (cmd.modelId) this.opts.hostConfig.defaultModel = cmd.modelId;
-          if (thinkingLevel) this.opts.hostConfig.defaultThinkingLevel = thinkingLevel;
-          if (mode) this.opts.hostConfig.defaultMode = mode;
-          if (this.opts.dataDir) saveHostConfig(this.opts.hostConfig, this.opts.dataDir);
+        if (this.opts.hostConfig && this.opts.dataDir) {
+          saveHostConfig(this.opts.hostConfig, this.opts.dataDir);
         }
         this.broadcastSnapshot();
         break;
@@ -527,7 +529,6 @@ export class KeelDaemon {
       case "agent_set_default": {
         if (this.opts.hostConfig) {
           this.opts.hostConfig.defaultAgent = cmd.agentKind;
-          if (cmd.modelId) this.opts.hostConfig.defaultModel = cmd.modelId;
           if (this.opts.dataDir) saveHostConfig(this.opts.hostConfig, this.opts.dataDir);
         }
         this.broadcastSnapshot();
@@ -535,7 +536,7 @@ export class KeelDaemon {
           type: "notification",
           level: "info",
           title: "Default agent updated",
-          body: `${cmd.agentKind}${cmd.modelId ? ` · ${cmd.modelId}` : ""}`,
+          body: cmd.agentKind,
         });
         break;
       }

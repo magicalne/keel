@@ -3,12 +3,15 @@ import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { createModels } from "@earendil-works/pi-ai";
-import { AgyAgentAdapter, createAgyHeliumProvider } from "@keel/adapter-agy";
+import { AgyAgentAdapter } from "@keel/adapter-agy";
 import { PiAgentAdapter } from "@keel/adapter-pi";
 import { type AgentAdapter, createKeel } from "@keel/core";
 import type { PairInfo } from "@keel/protocol";
-import { PiDurableRuntime } from "@keel/runtime-pi-durable";
+import {
+  PiDurableRuntime,
+  createPiModelRuntime,
+  resolveDefaultPiModel,
+} from "@keel/runtime-pi-durable";
 import {
   createBuiltinTools,
   createGenericWebhookSource,
@@ -19,7 +22,7 @@ import {
   RepoRegistry,
   expandHomePath,
 } from "@keel/workspace-worktree";
-import { keelDir, loadOrCreateHostConfig } from "./config.ts";
+import { keelDir, loadOrCreateHostConfig, saveHostConfig } from "./config.ts";
 import { KeelDaemon } from "./daemon.ts";
 import { discoverAgentsAndModels } from "./model-catalog.ts";
 import { SessionManager } from "./session-manager.ts";
@@ -112,20 +115,45 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
     onChange: () => daemonRef.current?.broadcastSnapshot(),
   });
 
-  const models = createModels();
-  const agyModel = createAgyHeliumProvider({
-    modelId: opts.metaModel ?? "gemini-helium-low",
+  const modelRuntime = await createPiModelRuntime();
+  let preferredProvider = cfg.metaProvider;
+  let preferredModelId = cfg.metaModel;
+  if (opts.metaModel?.trim()) {
+    const raw = opts.metaModel.trim();
+    if (raw.includes("/")) {
+      const idx = raw.indexOf("/");
+      preferredProvider = raw.slice(0, idx);
+      preferredModelId = raw.slice(idx + 1);
+    } else {
+      preferredModelId = raw;
+      const avail = await modelRuntime.getAvailable();
+      const hit = avail.find((m) => m.id === raw);
+      if (hit) preferredProvider = String(hit.provider);
+    }
+  }
+  const resolvedMetaModel = await resolveDefaultPiModel(modelRuntime, {
+    preferredProvider,
+    preferredModelId,
     cwd: workspaceDir,
   });
-  models.setProvider(agyModel.provider);
+  if (resolvedMetaModel) {
+    cfg.metaProvider = resolvedMetaModel.provider;
+    cfg.metaModel = resolvedMetaModel.modelId;
+    cfg.defaultModel = `${resolvedMetaModel.provider}/${resolvedMetaModel.modelId}`;
+    saveHostConfig(cfg, dir);
+  } else {
+    warn(
+      "No pi-durable model credentials found (~/.pi/agent/auth.json or API key env). Configure auth to chat with Meta.",
+    );
+  }
 
   const keelRef: { current?: ReturnType<typeof createKeel> } = {};
   const runtime = new PiDurableRuntime({
     storage: "sqlite",
     sqlitePath: join(dir, "durable.sqlite"),
-    models,
-    defaultModel: agyModel.modelRef,
-    defaultThinkingLevel: "off",
+    models: modelRuntime,
+    ...(resolvedMetaModel ? { defaultModel: resolvedMetaModel } : {}),
+    defaultThinkingLevel: cfg.defaultThinkingLevel ?? "off",
     systemPrompt: `You are Keel, a calm, concise multi-agent ADE coordinator. Respond in crisp plain prose (LOD 0). Your default workspace folder is ${workspaceDir}. Use repo_manage (list/import/open/scan/remove) to manage any git repository inside or outside the workspace folder. Delegate long work asynchronously via task_spawn (passing optional 'repo' alias/path; git worktrees are created automatically for git repos). Never poll; rely on event wakeups.`,
     beforeToolHooks: [
       async (call) => {
@@ -159,7 +187,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
     ],
   });
 
-  const adapters: AgentAdapter[] = [new AgyAgentAdapter(), new PiAgentAdapter()];
+  const adapters: AgentAdapter[] = [new PiAgentAdapter(), new AgyAgentAdapter()];
   const keel = createKeel({
     profileId: "personal-ade",
     profileName: "Personal ADE",
@@ -193,6 +221,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
     keel,
     workspaceDir,
     repoRegistry,
+    defaultAdapter: () => cfg.defaultAgent ?? "pi",
     onSpawnWorker: async (w) => {
       const adapter = keel.getAdapter(w.adapterKind);
       if (!adapter) {
@@ -335,11 +364,15 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
     }
   }
 
-  const modelCatalog = await discoverAgentsAndModels();
+  const modelCatalog = await discoverAgentsAndModels({
+    piModelRuntime: modelRuntime,
+    cwd: workspaceDir,
+  });
   const sessionManager = new SessionManager({
     dataDir: dir,
     keel,
     hostConfig: cfg,
+    metaModel: resolvedMetaModel,
     repoRegistry,
     workspaceRefs: builtin.workspaceRefs,
     onChange: () => daemonRef.current?.broadcastSnapshot(),
@@ -363,7 +396,12 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
   });
   daemonRef.current = daemon;
   const pair = await daemon.listen(port, host);
-  log(`Keel daemon listening on http://${host}:${pair.port} (workspace=${workspaceDir})`);
+  const metaLabel = resolvedMetaModel
+    ? `${resolvedMetaModel.provider}/${resolvedMetaModel.modelId}`
+    : "unconfigured";
+  log(
+    `Keel daemon listening on http://${host}:${pair.port} (workspace=${workspaceDir}, pi-durable model=${metaLabel})`,
+  );
   log(`Pair URL: ${pair.urls[0]}`);
   void repoRegistry.scanWorkspace().catch(() => {});
 
