@@ -15,7 +15,9 @@
     "@types/ws": "^8.18.1"
   },
   "optionalDependencies": {
+    "kokoro-js": "^1.2.1",
     "onnxruntime-node": "^1.21.0",
+    "sherpa-onnx-node": "^1.13.8",
     "transcribe-cpp": "0.2.2"
   }
 }

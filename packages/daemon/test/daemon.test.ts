@@ -122,4 +122,138 @@ describe("@keel/daemon", () => {
     });
     expect(missing).toBeNull();
   });
+
+  test("auto-voice round-trip: VAD -> stt_final -> chat -> daemon auto-speaks reply -> barge-in", async () => {
+    const { startVoiceSidecar } = await import("@keel/voice-sidecar");
+    const { float32ToPcm16 } = await import("../../voice-sidecar/src/wav.ts");
+    const sidecar = await startVoiceSidecar({ token: "rt-token", fake: true });
+    const keel = createKeel({ profileId: "personal-ade", sqlitePath: ":memory:" });
+    await keel.start();
+
+    const daemon = new KeelDaemon({
+      keel,
+      token: "rt-token",
+      machine: "rt-box",
+      writePairJson: false,
+      voice: { url: () => sidecar.url, ready: () => true },
+      onChat: async (text, source) => {
+        keel.projections.publish({
+          type: "chat_final",
+          entry: {
+            id: `reply-${Date.now()}`,
+            role: "assistant",
+            text: `Heard (${source}): ${text}. All checks are passing.`,
+            source: "text",
+            ts: Date.now(),
+            agentId: "meta",
+            status: "final",
+          },
+        });
+      },
+    });
+    const pair = await daemon.listen(0, "127.0.0.1");
+
+    const ctrlWs = new WebSocket(`ws://127.0.0.1:${pair.port}/ws`);
+    const voiceWs = new WebSocket(`ws://127.0.0.1:${pair.port}/voice`);
+    const vFrames: Array<Record<string, any>> = [];
+    let ttsBytes = 0;
+
+    await Promise.all([
+      new Promise<void>((resolve, reject) => {
+        ctrlWs.once("open", () =>
+          ctrlWs.send(JSON.stringify({ type: "hello", token: "rt-token", client: "test" })),
+        );
+        ctrlWs.on("message", (d) => {
+          const m = JSON.parse(d.toString());
+          if (m.type === "hello_ok") resolve();
+          if (m.type === "hello_fail") reject(new Error(m.error));
+        });
+      }),
+      new Promise<void>((resolve, reject) => {
+        voiceWs.once("open", () =>
+          voiceWs.send(
+            JSON.stringify({ type: "hello", token: "rt-token", client: "test", mode: "vad" }),
+          ),
+        );
+        voiceWs.on("message", (d, isBin) => {
+          if (isBin) {
+            ttsBytes += (d as Buffer).length;
+            return;
+          }
+          const m = JSON.parse(d.toString());
+          vFrames.push(m);
+          if (m.type === "voice_hello_ok") resolve();
+          if (m.type === "voice_hello_fail") reject(new Error(m.error));
+        });
+      }),
+    ]);
+
+    // 1. Stream voiced audio + silence -> stt_final
+    const loud = new Float32Array(5120);
+    for (let i = 0; i < loud.length; i++) loud[i] = Math.sin(i * 0.2) * 0.5;
+    voiceWs.send(float32ToPcm16(loud), { binary: true });
+    voiceWs.send(float32ToPcm16(new Float32Array(12800)), { binary: true });
+
+    const transcript = await new Promise<string>((resolve) => {
+      const t = setInterval(() => {
+        const hit = vFrames.find((f) => f.type === "stt_final");
+        if (hit) {
+          clearInterval(t);
+          resolve(String(hit.text));
+        }
+      }, 10);
+    });
+    expect(transcript).toBe("quick brown fox");
+
+    // 2. Send voice chat -> daemon auto-forwards assistant reply to /voice
+    ctrlWs.send(JSON.stringify({ type: "chat", text: transcript, source: "voice" }));
+    const ttsDone = await new Promise<Record<string, any>>((resolve) => {
+      const t = setInterval(() => {
+        const hit = vFrames.find((f) => f.type === "tts_end");
+        if (hit) {
+          clearInterval(t);
+          resolve(hit);
+        }
+      }, 10);
+    });
+    const ttsStart = vFrames.find((f) => f.type === "tts_start");
+    expect(ttsStart?.rate).toBeGreaterThan(0);
+    expect(ttsBytes).toBeGreaterThan(0);
+    expect(ttsDone.interrupted).toBe(false);
+
+    // 3. Second turn + barge-in interrupt
+    vFrames.length = 0;
+    ctrlWs.send(
+      JSON.stringify({
+        type: "chat",
+        text: "Give a longer spoken reply please for interruption test",
+        source: "voice",
+      }),
+    );
+    await new Promise<void>((resolve) => {
+      const t = setInterval(() => {
+        if (vFrames.some((f) => f.type === "tts_start")) {
+          clearInterval(t);
+          resolve();
+        }
+      }, 10);
+    });
+    voiceWs.send(JSON.stringify({ type: "interrupt" }));
+    const interrupted = await new Promise<boolean>((resolve) => {
+      const t = setInterval(() => {
+        const hit = vFrames.find((f) => f.type === "tts_end");
+        if (hit) {
+          clearInterval(t);
+          resolve(Boolean(hit.interrupted));
+        }
+      }, 5);
+    });
+    expect(interrupted).toBe(true);
+
+    ctrlWs.close();
+    voiceWs.close();
+    await daemon.close();
+    await sidecar.close();
+    await keel.stop();
+  }, 15_000);
 });

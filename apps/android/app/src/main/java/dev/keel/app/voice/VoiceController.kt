@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import dev.keel.app.data.SavedConnection
 import dev.keel.app.protocol.VoiceClientFrameDto
 import dev.keel.app.protocol.VoiceServerFrameDto
@@ -58,6 +59,7 @@ class VoiceController(
   private var socket: WebSocket? = null
   private val recording = AtomicBoolean(false)
   private var audioTrack: AudioTrack? = null
+  private var echoCanceler: AcousticEchoCanceler? = null
 
   fun start(connection: SavedConnection, mode: String = "vad") {
     stop()
@@ -99,7 +101,11 @@ class VoiceController(
             }
             is VoiceServerFrameDto.TtsStart -> prepareAudioTrack(frame.rate)
             is VoiceServerFrameDto.TtsEnd -> {
-              if (frame.interrupted) flushAudioTrack()
+              if (frame.interrupted) {
+                flushAudioTrack()
+              } else {
+                send(VoiceClientFrameDto.PlaybackDone)
+              }
             }
             is VoiceServerFrameDto.VoiceError -> {
               _ui.update { it.copy(error = frame.message) }
@@ -157,6 +163,14 @@ class VoiceController(
       ).coerceAtLeast(chunkSamples * 2)
       val rec = runCatching {
         AudioRecord(
+          MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+          sampleRate,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+          minBuf,
+        ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+      }.getOrNull() ?: runCatching {
+        AudioRecord(
           MediaRecorder.AudioSource.MIC,
           sampleRate,
           AudioFormat.CHANNEL_IN_MONO,
@@ -164,6 +178,14 @@ class VoiceController(
           minBuf,
         )
       }.getOrNull() ?: return@thread
+
+      runCatching {
+        if (AcousticEchoCanceler.isAvailable()) {
+          echoCanceler = AcousticEchoCanceler.create(rec.audioSessionId)?.apply {
+            enabled = true
+          }
+        }
+      }
 
       val buffer = ByteArray(chunkSamples * 2)
       runCatching {
@@ -186,6 +208,8 @@ class VoiceController(
         }
       }
       runCatching {
+        echoCanceler?.release()
+        echoCanceler = null
         rec.stop()
         rec.release()
       }

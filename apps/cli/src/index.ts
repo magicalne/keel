@@ -10,6 +10,7 @@ import type { ClientCommand, PairInfo, ServerProjectionEvent, StateSnapshot } fr
 import qrcode from "qrcode";
 import { WebSocket } from "ws";
 import { type TuiState, renderFrame } from "./renderer.ts";
+import { runSetupVoice } from "./setup-voice.ts";
 import { CLI_THEMES, THEME_ORDER } from "./themes.ts";
 
 function loadSavedConnection(urlArg?: string, tokenArg?: string): { url: string; token: string } {
@@ -424,19 +425,20 @@ export async function runTui(opts: { url: string; token: string }): Promise<void
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--version") || args.includes("-v")) {
-    console.log("keel 0.1.0");
+    console.log("keel 0.2.0");
     return;
   }
   if (args.includes("--help") || args.includes("-h") || args[0] === "help") {
     console.log(
       [
-        "keel 0.1.0 — Event-driven multi-agent control-plane CLI",
+        "keel 0.2.0 — Event-driven multi-agent control-plane CLI",
         "",
         "Usage:",
-        "  keel [attach] [--url <ws://...>] [--token <token>]   Connect tonal TUI to daemon",
-        "  keel serve [--host <ip>] [--port <n>] [--repo <dir>] [--voice]   Start LAN daemon",
-        "  keel pair [--url <ws://...>] [--token <token>]       Print LAN pairing QR code",
-        "  keel status [--url <ws://...>] [--token <token>]     Check daemon health JSON",
+        "  keel [attach] [--url <ws://...>] [--token <token>]              Connect tonal TUI to daemon",
+        "  keel serve [--host <ip>] [--port <n>] [--repo <dir>] [--voice]  Start LAN daemon",
+        "  keel setup-voice [--tts=piper|kokoro|none] [--all] [--check]    Download local STT/TTS models",
+        "  keel pair [--url <ws://...>] [--token <token>]                  Print LAN pairing QR code",
+        "  keel status [--url <ws://...>] [--token <token>]                Check daemon health JSON",
         "",
         "Options:",
         "  -h, --help      Show this help message",
@@ -450,6 +452,11 @@ async function main() {
     const idx = args.indexOf(name);
     return idx !== -1 ? args[idx + 1] : undefined;
   };
+
+  if (sub === "setup-voice") {
+    const code = await runSetupVoice(args.slice(1));
+    process.exit(code);
+  }
 
   if (sub === "serve") {
     const { close } = await startPersonalDaemon({

@@ -2,6 +2,7 @@
  * Streaming Voice Sidecar Session + Server.
  * Supports:
  *   - `vad` (continuous hands-free) and `ptt` (push-to-talk) modes
+ *   - Real local Silero VAD + Parakeet STT + Piper/Kokoro/OS TTS
  *   - LOD 0 spoken prose sanitization before TTS
  *   - <100ms barge-in interruption (instant `tts_end(interrupted: true)` + queue flush)
  *   - `KEEL_AUDIO_FAKE=1` deterministic CI mode (no native deps required)
@@ -21,6 +22,14 @@ import { sanitizeForSpeech } from "./sanitizer.ts";
 export { sanitizeForSpeech };
 import { type SttEngine, createLocalStt } from "./stt.ts";
 import {
+  type TtsEngine,
+  createLocalTts,
+  resolveKokoroModel,
+  resolvePiperModel,
+  streamSegments,
+} from "./tts.ts";
+export { createLocalTts, resolveKokoroModel, resolvePiperModel, streamSegments };
+import {
   SileroVad,
   VAD_WINDOW_SAMPLES,
   type VadEngine,
@@ -35,6 +44,7 @@ export interface VoiceSidecarOptions {
   fake?: boolean;
   stt?: SttEngine;
   vad?: VadEngine;
+  tts?: TtsEngine;
   /** Optional synthetic TTS PCM generator (24 kHz mono PCM16 chunks). */
   synthesize?: (
     text: string,
@@ -49,7 +59,7 @@ function fakeSynthesize(
   signal: AbortSignal,
   onChunk: (pcm16: Buffer) => void,
 ): Promise<void> {
-  // Stream ~1.2s of gentle low-amplitude sine chunks so barge-in tests can interrupt mid-stream.
+  // Stream ~0.4-1.2s of gentle low-amplitude sine chunks so barge-in tests can interrupt mid-stream.
   return new Promise((resolve) => {
     const rate = 24000;
     const chunkSamples = 2400; // 100ms
@@ -77,6 +87,53 @@ function fakeSynthesize(
       { once: true },
     );
   });
+}
+
+function wrapCallbackSynthesizer(
+  label: string,
+  fn: (text: string, signal: AbortSignal, onChunk: (pcm16: Buffer) => void) => Promise<void>,
+): TtsEngine {
+  return {
+    id: "fake",
+    status: { ready: true, label },
+    warm: async () => true,
+    async *synthesize(text: string, signal?: AbortSignal) {
+      const ac = new AbortController();
+      const onAbort = () => ac.abort();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const queue: Buffer[] = [];
+      let done = false;
+      let notify: (() => void) | null = null;
+      const wake = () => {
+        const fnWake = notify;
+        notify = null;
+        fnWake?.();
+      };
+      const task = fn(text, ac.signal, (chunk) => {
+        queue.push(chunk);
+        wake();
+      }).finally(() => {
+        done = true;
+        wake();
+      });
+      try {
+        while (!done || queue.length > 0) {
+          if (signal?.aborted) break;
+          if (queue.length > 0) {
+            yield { pcm: queue.shift()!, rate: 24000 };
+          } else {
+            await new Promise<void>((r) => {
+              notify = r;
+            });
+          }
+        }
+      } finally {
+        ac.abort();
+        signal?.removeEventListener("abort", onAbort);
+        await task.catch(() => {});
+      }
+    },
+  };
 }
 
 export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
@@ -110,11 +167,17 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
     }
   }
 
-  const synthesize = opts.synthesize ?? fakeSynthesize;
-  const ttsStatus: VoiceReadyInfo = {
-    ready: true,
-    label: opts.synthesize ? "custom-tts" : "pcm-synth",
-  };
+  const tts: TtsEngine =
+    opts.tts ??
+    (opts.synthesize
+      ? wrapCallbackSynthesizer("custom-tts", opts.synthesize)
+      : fake
+        ? wrapCallbackSynthesizer("pcm-synth", fakeSynthesize)
+        : createLocalTts());
+
+  if (!fake && !opts.synthesize && !opts.tts) {
+    void tts.warm().catch(() => {});
+  }
 
   const json = (res: ServerResponse, status: number, body: unknown) => {
     const line = JSON.stringify(body);
@@ -196,6 +259,7 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
       let utteranceSamples: Float32Array[] = [];
       let currentTtsAbort: AbortController | null = null;
       let currentTtsId: string | null = null;
+      let vadChain: Promise<void> = Promise.resolve();
 
       const sendFrame = (frame: VoiceServerFrame) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame));
@@ -219,23 +283,36 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
 
       const speakText = async (rawText: string, id = `tts-${randomUUID().slice(0, 8)}`) => {
         const clean = sanitizeForSpeech(rawText);
-        if (!clean) return;
+        if (!clean || !tts.status.ready) return;
         interruptPlayback();
         const ac = new AbortController();
         currentTtsAbort = ac;
         currentTtsId = id;
         setState("speaking");
-        sendFrame({ type: "tts_start", id, rate: 24000 });
-        await synthesize(clean, ac.signal, (chunk) => {
-          if (!ac.signal.aborted && ws.readyState === WebSocket.OPEN) {
-            ws.send(chunk, { binary: true });
+        let started = false;
+        try {
+          for await (const chunk of tts.synthesize(clean, ac.signal)) {
+            if (ac.signal.aborted || ws.readyState !== WebSocket.OPEN) break;
+            if (!started) {
+              started = true;
+              sendFrame({ type: "tts_start", id, rate: chunk.rate });
+            }
+            ws.send(chunk.pcm, { binary: true });
           }
-        });
-        if (!ac.signal.aborted) {
-          currentTtsAbort = null;
-          currentTtsId = null;
-          sendFrame({ type: "tts_end", id, interrupted: false });
-          setState("listening");
+        } catch (err) {
+          const e = err as Error;
+          if (!ac.signal.aborted && e?.name !== "AbortError") {
+            sendFrame({ type: "voice_error", message: e?.message || "TTS synthesis failed" });
+          }
+        } finally {
+          if (!ac.signal.aborted && currentTtsAbort === ac) {
+            currentTtsAbort = null;
+            currentTtsId = null;
+            if (started) {
+              sendFrame({ type: "tts_end", id, interrupted: false });
+            }
+            setState("listening");
+          }
         }
       };
 
@@ -290,7 +367,7 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
             sendFrame({
               type: "voice_hello_ok",
               stt: stt.status,
-              tts: ttsStatus,
+              tts: tts.status,
               vadReady: vad !== null,
             });
             setState("listening");
@@ -333,33 +410,34 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
         }
         pcmRemainder = combined.slice(pos);
 
-        void (async () => {
-          for (const win of windows) {
-            const p = await vad!.prob(win);
-            if (p >= 0.5) {
-              silenceWindows = 0;
-              if (voiceState === "speaking") {
-                // Instant barge-in!
-                interruptPlayback();
-              }
-              if (!speaking) {
-                speaking = true;
-                sendFrame({ type: "vad", speaking: true });
-              }
-              utteranceSamples.push(win);
-            } else if (speaking) {
-              utteranceSamples.push(win);
-              silenceWindows += 1;
-              if (silenceWindows >= 12) {
-                // ~384ms trailing silence -> close utterance cleanly
-                speaking = false;
+        // Serialize VAD window processing so concurrent binary frames never interleave.
+        vadChain = vadChain
+          .then(async () => {
+            for (const win of windows) {
+              const p = await vad!.prob(win);
+              if (p >= 0.5) {
                 silenceWindows = 0;
-                sendFrame({ type: "vad", speaking: false });
-                await finalizeUtterance();
+                if (voiceState === "speaking") {
+                  interruptPlayback();
+                }
+                if (!speaking) {
+                  speaking = true;
+                  sendFrame({ type: "vad", speaking: true });
+                }
+                utteranceSamples.push(win);
+              } else if (speaking) {
+                utteranceSamples.push(win);
+                silenceWindows += 1;
+                if (silenceWindows >= 12) {
+                  speaking = false;
+                  silenceWindows = 0;
+                  sendFrame({ type: "vad", speaking: false });
+                  await finalizeUtterance();
+                }
               }
             }
-          }
-        })();
+          })
+          .catch(() => {});
       });
 
       ws.on("close", () => {
@@ -376,10 +454,11 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
     port: addr.port,
     url,
     sttStatus: stt.status,
-    ttsStatus,
+    ttsStatus: tts.status,
     vadReady: vad !== null,
-    close: async () => {
+    async close() {
       vad?.dispose?.();
+      for (const client of wss.clients) client.close();
       wss.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },

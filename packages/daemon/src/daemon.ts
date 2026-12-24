@@ -90,6 +90,7 @@ export class KeelDaemon {
   private voiceWss?: WebSocketServer;
   private unsubProjections?: () => void;
   private readonly clients = new Set<AuthedSocket>();
+  private readonly voiceUpstreams = new Set<WebSocket>();
   private pairInfo?: PairInfo;
   private boundHost = "127.0.0.1";
   private boundPort = 0;
@@ -160,6 +161,10 @@ export class KeelDaemon {
       ws.close();
     }
     this.clients.clear();
+    for (const upstream of this.voiceUpstreams) {
+      upstream.close();
+    }
+    this.voiceUpstreams.clear();
     this.controlWss?.close();
     this.voiceWss?.close();
     if (this.server) {
@@ -173,6 +178,23 @@ export class KeelDaemon {
     for (const ws of this.clients) {
       if (ws.authed && ws.readyState === WebSocket.OPEN) {
         ws.send(line);
+      }
+    }
+    if (
+      event.type === "chat_final" &&
+      event.entry.role === "assistant" &&
+      event.entry.text.trim() &&
+      this.voiceUpstreams.size > 0
+    ) {
+      const speakPayload = JSON.stringify({
+        type: "__speak__",
+        id: event.entry.id,
+        text: event.entry.text,
+      });
+      for (const upstream of this.voiceUpstreams) {
+        if (upstream.readyState === WebSocket.OPEN) {
+          upstream.send(speakPayload);
+        }
       }
     }
   }
@@ -197,7 +219,7 @@ export class KeelDaemon {
         ok: true,
         profileId: this.opts.keel.profileId,
         machine: this.opts.machine,
-        version: this.opts.version ?? "0.1.0",
+        version: this.opts.version ?? "0.2.0",
         activeTasks,
         pendingApprovals,
         voiceReady: this.opts.voice?.ready() ?? false,
@@ -307,7 +329,7 @@ export class KeelDaemon {
           type: "hello_ok",
           profileId: this.opts.keel.profileId,
           machine: this.opts.machine,
-          version: this.opts.version ?? "0.1.0",
+          version: this.opts.version ?? "0.2.0",
           voiceReady: this.opts.voice?.ready() ?? false,
           snapshot: this.opts.keel.projections.buildSnapshot(this.opts.keel.profileId),
         });
@@ -446,6 +468,7 @@ export class KeelDaemon {
     const queued: Array<{ data: Buffer | string; isBinary: boolean }> = [];
 
     upstream.on("open", () => {
+      this.voiceUpstreams.add(upstream);
       while (queued.length > 0) {
         const item = queued.shift()!;
         upstream.send(item.data, { binary: item.isBinary });
@@ -466,8 +489,12 @@ export class KeelDaemon {
       }
     });
 
-    upstream.on("close", () => clientWs.close());
+    upstream.on("close", () => {
+      this.voiceUpstreams.delete(upstream);
+      clientWs.close();
+    });
     upstream.on("error", () => {
+      this.voiceUpstreams.delete(upstream);
       if (clientWs.readyState === WebSocket.OPEN) {
         clientWs.send(
           JSON.stringify({ type: "voice_error", message: "voice sidecar disconnected" }),
@@ -475,8 +502,14 @@ export class KeelDaemon {
       }
       clientWs.close();
     });
-    clientWs.on("error", () => upstream.close());
-    clientWs.on("close", () => upstream.close());
+    clientWs.on("error", () => {
+      this.voiceUpstreams.delete(upstream);
+      upstream.close();
+    });
+    clientWs.on("close", () => {
+      this.voiceUpstreams.delete(upstream);
+      upstream.close();
+    });
   }
 
   private sendEvent(ws: WebSocket, ev: ServerProjectionEvent): void {
