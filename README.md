@@ -40,6 +40,8 @@ bun run build:cli
 ./dist/keel --help
 ```
 
+When running the standalone compiled binary with `keel serve --voice`, set `KEEL_VOICE_SIDECAR_CMD` (and optionally `KEEL_VAD_MODEL` / `KEEL_VAD_WORKER_CMD`) or run from the repository checkout with `bun`.
+
 ### Android Build
 
 ```bash

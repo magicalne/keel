@@ -1,4 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -9,6 +11,71 @@ export interface VadEngine {
   prob(window: Float32Array): Promise<number>;
   reset?(): void;
   dispose?(): void;
+}
+
+export function resolveVadModelPath(
+  explicitPath?: string,
+  opts: {
+    moduleDir?: string;
+    homeDir?: string;
+    env?: Record<string, string | undefined>;
+  } = {},
+): string | null {
+  const env = opts.env ?? process.env;
+  const home = opts.homeDir ?? homedir();
+  const moduleDir = opts.moduleDir ?? dirname(fileURLToPath(import.meta.url));
+
+  if (explicitPath && existsSync(explicitPath)) return explicitPath;
+
+  const fromEnv = env.KEEL_VAD_MODEL?.trim();
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+
+  const homeCandidate = join(home, ".keel", "models", "vad", "silero_vad.onnx");
+  if (existsSync(homeCandidate)) return homeCandidate;
+
+  if (!moduleDir.includes("/$bunfs/")) {
+    const assetCandidate = join(moduleDir, "..", "assets", "silero_vad.onnx");
+    if (existsSync(assetCandidate)) return assetCandidate;
+  }
+
+  return null;
+}
+
+export function resolveVadWorkerCommand(
+  modelPath: string,
+  opts: {
+    workerCommand?: string[];
+    moduleDir?: string;
+    execPath?: string;
+    env?: Record<string, string | undefined>;
+    isCompiled?: boolean;
+  } = {},
+): { command: string; args: string[] } | null {
+  const env = opts.env ?? process.env;
+  const moduleDir = opts.moduleDir ?? dirname(fileURLToPath(import.meta.url));
+  const execPath = opts.execPath ?? process.execPath;
+  const isCompiled = opts.isCompiled ?? moduleDir.includes("/$bunfs/");
+
+  if (opts.workerCommand && opts.workerCommand.length > 0) {
+    const [command, ...rest] = opts.workerCommand;
+    if (command) return { command, args: [...rest, modelPath] };
+  }
+
+  const fromEnv = env.KEEL_VAD_WORKER_CMD?.trim();
+  if (fromEnv) {
+    const parts = fromEnv.split(/\s+/).filter(Boolean);
+    const [command, ...rest] = parts;
+    if (command) return { command, args: [...rest, modelPath] };
+  }
+
+  if (!isCompiled) {
+    const entry = join(moduleDir, "vadProcess.ts");
+    if (existsSync(entry)) {
+      return { command: execPath, args: [entry, modelPath] };
+    }
+  }
+
+  return null;
 }
 
 export class SileroVad implements VadEngine {
@@ -46,11 +113,23 @@ export class SileroVad implements VadEngine {
     proc.once("error", (err) => failAll(err));
   }
 
-  static async create(modelPath?: string): Promise<SileroVad> {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const resolvedModel = modelPath ?? join(here, "..", "assets", "silero_vad.onnx");
-    const entry = join(here, "vadProcess.ts");
-    const proc = spawn(process.execPath, [entry, resolvedModel], {
+  static async create(
+    modelPath?: string,
+    opts: { workerCommand?: string[] } = {},
+  ): Promise<SileroVad> {
+    const resolvedModel = resolveVadModelPath(modelPath);
+    if (!resolvedModel) {
+      throw new Error(
+        "Silero VAD model not found (set KEEL_VAD_MODEL or place silero_vad.onnx in ~/.keel/models/vad/)",
+      );
+    }
+    const worker = resolveVadWorkerCommand(resolvedModel, { workerCommand: opts.workerCommand });
+    if (!worker) {
+      throw new Error(
+        "Silero VAD worker entrypoint not found (set KEEL_VAD_WORKER_CMD or run from the Keel repository)",
+      );
+    }
+    const proc = spawn(worker.command, worker.args, {
       stdio: ["pipe", "pipe", "pipe"],
     });
     const vad = new SileroVad(proc);
@@ -67,6 +146,10 @@ export class SileroVad implements VadEngine {
       proc.once("exit", (code) => {
         clearTimeout(timer);
         reject(new Error(`VAD worker exited ${code}`));
+      });
+      proc.once("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
       });
     });
     return vad;

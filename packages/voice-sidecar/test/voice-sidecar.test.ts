@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { WebSocket } from "ws";
-import { sanitizeForSpeech, startVoiceSidecar } from "../src/index.ts";
+import {
+  resolveVadModelPath,
+  resolveVadWorkerCommand,
+  sanitizeForSpeech,
+  startVoiceSidecar,
+} from "../src/index.ts";
 import { float32ToPcm16 } from "../src/wav.ts";
 
 describe("@keel/voice-sidecar", () => {
@@ -107,5 +112,56 @@ describe("@keel/voice-sidecar", () => {
 
     ws.close();
     await sidecar.close();
+  });
+
+  test("VAD model/worker resolution guards compiled /$bunfs/ paths and supports env overrides", () => {
+    const realAsset = join(import.meta.dir, "..", "assets", "silero_vad.onnx");
+    expect(
+      resolveVadModelPath(undefined, {
+        moduleDir: join(import.meta.dir, "..", "src"),
+        homeDir: "/nonexistent/home",
+        env: {},
+      }),
+    ).toBe(realAsset);
+
+    expect(
+      resolveVadModelPath(undefined, {
+        moduleDir: "/$bunfs/root",
+        homeDir: "/nonexistent/home",
+        env: {},
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveVadModelPath(undefined, {
+        moduleDir: "/$bunfs/root",
+        homeDir: "/nonexistent/home",
+        env: { KEEL_VAD_MODEL: realAsset },
+      }),
+    ).toBe(realAsset);
+
+    expect(
+      resolveVadWorkerCommand(realAsset, {
+        moduleDir: "/$bunfs/root",
+        execPath: "/usr/local/bin/keel",
+        env: {},
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveVadWorkerCommand(realAsset, {
+        moduleDir: "/$bunfs/root",
+        execPath: "/usr/local/bin/keel",
+        env: { KEEL_VAD_WORKER_CMD: "bun /opt/vad.ts" },
+      }),
+    ).toEqual({ command: "bun", args: ["/opt/vad.ts", realAsset] });
+
+    const devWorker = resolveVadWorkerCommand(realAsset, {
+      moduleDir: join(import.meta.dir, "..", "src"),
+      execPath: process.execPath,
+      env: {},
+    });
+    expect(devWorker?.command).toBe(process.execPath);
+    expect(devWorker?.args[1]).toBe(realAsset);
   });
 });

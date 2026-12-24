@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { computeHmacSha256, createKeel } from "@keel/core";
 import { createGitHubWebhookSource } from "@keel/tools-builtin";
 import { WebSocket } from "ws";
-import { KeelDaemon } from "../src/index.ts";
+import { KeelDaemon, resolveVoiceSidecarCommand } from "../src/index.ts";
 
 describe("@keel/daemon", () => {
   test("serves /api/health, /api/pair, signed /hooks/github, and authenticated WS /ws snapshot", async () => {
@@ -90,5 +90,36 @@ describe("@keel/daemon", () => {
     ws.close();
     await daemon.close();
     await keel.stop();
+  });
+
+  test("resolveVoiceSidecarCommand handles explicit, env, source, compiled fallback, and absent", () => {
+    const repoRoot = process.cwd();
+    const explicit = resolveVoiceSidecarCommand({
+      explicit: { command: "custom-voice", args: ["--port", "9999"] },
+      env: {},
+    });
+    expect(explicit).toEqual({ command: "custom-voice", args: ["--port", "9999"] });
+
+    const fromEnv = resolveVoiceSidecarCommand({
+      env: { KEEL_VOICE_SIDECAR_CMD: "bun /opt/keel/voice.ts --flag" },
+    });
+    expect(fromEnv).toEqual({ command: "bun", args: ["/opt/keel/voice.ts", "--flag"] });
+
+    const compiledFallback = resolveVoiceSidecarCommand({
+      moduleUrl: "file:///$bunfs/root/keel",
+      execPath: "/usr/local/bin/keel",
+      repoPath: repoRoot,
+      env: {},
+    });
+    expect(compiledFallback?.command).toBe("bun");
+    expect(compiledFallback?.args[0]).toContain("packages/voice-sidecar/src/server-cli.ts");
+
+    const missing = resolveVoiceSidecarCommand({
+      moduleUrl: "file:///$bunfs/root/keel",
+      execPath: "/usr/local/bin/keel",
+      repoPath: "/nonexistent/keel-repo",
+      env: {},
+    });
+    expect(missing).toBeNull();
   });
 });

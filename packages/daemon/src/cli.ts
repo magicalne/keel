@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,50 @@ export interface StartPersonalDaemonOptions {
   dataDir?: string;
   metaModel?: string;
   voice?: boolean;
+  voiceSidecarCommand?: { command: string; args: string[] };
+}
+
+export function resolveVoiceSidecarCommand(
+  opts: {
+    explicit?: { command: string; args: string[] };
+    repoPath?: string;
+    moduleUrl?: string;
+    execPath?: string;
+    env?: Record<string, string | undefined>;
+  } = {},
+): { command: string; args: string[] } | null {
+  if (opts.explicit) return opts.explicit;
+
+  const env = opts.env ?? process.env;
+  const fromEnv = env.KEEL_VOICE_SIDECAR_CMD?.trim();
+  if (fromEnv) {
+    const parts = fromEnv.split(/\s+/).filter(Boolean);
+    const [command, ...args] = parts;
+    if (command) return { command, args };
+  }
+
+  const moduleUrl = opts.moduleUrl ?? import.meta.url;
+  const execPath = opts.execPath ?? process.execPath;
+  const isCompiled = moduleUrl.includes("/$bunfs/");
+
+  if (!isCompiled) {
+    const sourceCandidate = join(
+      dirname(fileURLToPath(moduleUrl)),
+      "../../voice-sidecar/src/server-cli.ts",
+    );
+    if (existsSync(sourceCandidate)) {
+      return { command: execPath, args: [sourceCandidate] };
+    }
+  }
+
+  if (opts.repoPath) {
+    const repoCandidate = join(opts.repoPath, "packages/voice-sidecar/src/server-cli.ts");
+    if (existsSync(repoCandidate)) {
+      return { command: isCompiled ? "bun" : execPath, args: [repoCandidate] };
+    }
+  }
+
+  return null;
 }
 
 export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {}): Promise<{
@@ -200,27 +244,45 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
   let voiceUrl: string | undefined;
   let voiceReady = false;
   if (opts.voice) {
-    const sidecarEntry = join(
-      dirname(fileURLToPath(import.meta.url)),
-      "../../voice-sidecar/src/server-cli.ts",
-    );
-    voiceChild = spawn(process.execPath, [sidecarEntry], {
-      env: { ...process.env, KEEL_VOICE_TOKEN: cfg.token },
-      stdio: ["ignore", "pipe", "inherit"],
+    const sidecarCmd = resolveVoiceSidecarCommand({
+      explicit: opts.voiceSidecarCommand,
+      repoPath,
     });
-    const rl = createInterface({ input: voiceChild.stdout!, terminal: false });
-    rl.on("line", (line) => {
-      try {
-        const msg = JSON.parse(line) as { ev?: string; url?: string };
-        if (msg.ev === "ready" && msg.url) {
-          voiceUrl = msg.url;
-          voiceReady = true;
-          console.log(`Voice sidecar ready at ${msg.url}`);
+    if (!sidecarCmd) {
+      console.warn(
+        "Voice sidecar unavailable: set KEEL_VOICE_SIDECAR_CMD or run from the Keel repository with bun.",
+      );
+    } else {
+      voiceChild = spawn(sidecarCmd.command, sidecarCmd.args, {
+        env: { ...process.env, KEEL_VOICE_TOKEN: cfg.token },
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      voiceChild.on("error", (err) => {
+        voiceReady = false;
+        voiceUrl = undefined;
+        console.warn(`Voice sidecar failed to start: ${err.message}`);
+      });
+      voiceChild.on("exit", (code) => {
+        voiceReady = false;
+        voiceUrl = undefined;
+        if (code !== null && code !== 0) {
+          console.warn(`Voice sidecar exited with code ${code}`);
         }
-      } catch {
-        // ignore non-JSON log lines
-      }
-    });
+      });
+      const rl = createInterface({ input: voiceChild.stdout!, terminal: false });
+      rl.on("line", (line) => {
+        try {
+          const msg = JSON.parse(line) as { ev?: string; url?: string };
+          if (msg.ev === "ready" && msg.url) {
+            voiceUrl = msg.url;
+            voiceReady = true;
+            console.log(`Voice sidecar ready at ${msg.url}`);
+          }
+        } catch {
+          // ignore non-JSON log lines
+        }
+      });
+    }
   }
 
   const daemon = new KeelDaemon({

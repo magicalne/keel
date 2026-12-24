@@ -20,7 +20,14 @@ import { WebSocket, WebSocketServer } from "ws";
 import { sanitizeForSpeech } from "./sanitizer.ts";
 export { sanitizeForSpeech };
 import { type SttEngine, createLocalStt } from "./stt.ts";
-import { SileroVad, VAD_WINDOW_SAMPLES, type VadEngine } from "./vad.ts";
+import {
+  SileroVad,
+  VAD_WINDOW_SAMPLES,
+  type VadEngine,
+  resolveVadModelPath,
+  resolveVadWorkerCommand,
+} from "./vad.ts";
+export { resolveVadModelPath, resolveVadWorkerCommand };
 import { computeRms, decodeWav, float32ToPcm16, pcm16ToFloat32, toMono16k } from "./wav.ts";
 
 export interface VoiceSidecarOptions {
