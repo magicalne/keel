@@ -69,9 +69,11 @@ export function resolveVadWorkerCommand(
   }
 
   if (!isCompiled) {
-    const entry = join(moduleDir, "vadProcess.ts");
-    if (existsSync(entry)) {
-      return { command: execPath, args: [entry, modelPath] };
+    for (const name of ["vad-worker.mjs", "vadProcess.ts"]) {
+      const entry = join(moduleDir, name);
+      if (existsSync(entry)) {
+        return { command: execPath, args: [entry, modelPath] };
+      }
     }
   }
 

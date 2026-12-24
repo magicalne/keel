@@ -21,6 +21,7 @@
     "apps/cli/test/**/*.ts",
     "profiles/*/src/**/*.ts",
     "profiles/*/test/**/*.ts",
+    "scripts/**/*.ts",
     "tests/**/*.ts"
   ],
   "exclude": ["node_modules", "**/node_modules", "**/dist", "apps/android"]

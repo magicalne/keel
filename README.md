@@ -21,27 +21,36 @@ Keel separates **durable orchestration** (`@keel/core` + `@keel/runtime-pi-durab
 
 ## Quickstart (Linux x64 & macOS Apple Silicon)
 
+Requires **Bun >= 1.4.0** (recommended) or **Node.js >= 22.13.0**. Global installation keeps native voice addons (`transcribe-cpp`, `sherpa-onnx-node`, `onnxruntime-node`) on real disk so `keel serve --voice` works out of the box with no repo checkout.
+
+```bash
+# 1. Install globally from the latest release (or use `npm install -g ...`)
+bun add -g https://github.com/magicalne/keel/releases/latest/download/keel.tgz
+
+# 2. Download default local voice models (Parakeet STT + Piper TTS; add --tts=kokoro or --all for Kokoro-82M)
+keel setup-voice
+keel setup-voice --check
+
+# 3. Start the local control-plane daemon with hands-free voice (loopback by default; --host 0.0.0.0 for LAN)
+keel serve --host 0.0.0.0 --repo /path/to/repo --voice
+
+# 4. In another terminal: attach the tonal PC CLI or print the Android pairing QR code
+keel
+keel pair
+```
+
+*(Optional)* Set `KEEL_RUNTIME=node` or `KEEL_RUNTIME=bun` to override the launcher's runtime selection (defaults to `bun`, falling back to `node`).
+
+### Developing from Source
+
 Requires **Bun >= 1.4.0** (pinned to `1.4.2` in CI) and **JDK 21 + Android SDK 35** for Android builds.
 
 ```bash
 bun install --frozen-lockfile
-
-# Download default local voice models (Parakeet STT + Piper TTS; add --tts=kokoro or --all for Kokoro-82M)
-bun run setup:voice
 bun run setup:voice -- --check
-
-# Start the local control-plane daemon with hands-free voice (loopback by default; --host 0.0.0.0 for LAN)
 bun run serve -- --host 0.0.0.0 --repo /path/to/repo --voice
-
-# In another terminal: attach the tonal PC CLI
 bun run cli
-
-# Print LAN pairing QR code for the Android app
-bun run cli -- pair
-
-# Build a standalone native CLI binary (Linux x64 or macOS arm64)
-bun run build:cli
-./dist/keel --help
+bun run build:pkg   # builds dist/keel.tgz
 ```
 
 ### Hands-Free Auto Voice Flow

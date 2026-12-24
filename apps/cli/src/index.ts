@@ -422,16 +422,16 @@ export async function runTui(opts: { url: string; token: string }): Promise<void
   connect();
 }
 
-async function main() {
+export async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--version") || args.includes("-v")) {
-    console.log("keel 0.2.0");
+    console.log("keel 0.3.0");
     return;
   }
   if (args.includes("--help") || args.includes("-h") || args[0] === "help") {
     console.log(
       [
-        "keel 0.2.0 — Event-driven multi-agent control-plane CLI",
+        "keel 0.3.0 — Event-driven multi-agent control-plane CLI",
         "",
         "Usage:",
         "  keel [attach] [--url <ws://...>] [--token <token>]              Connect tonal TUI to daemon",

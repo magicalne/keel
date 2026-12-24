@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import {
@@ -163,5 +164,22 @@ describe("@keel/voice-sidecar", () => {
     });
     expect(devWorker?.command).toBe(process.execPath);
     expect(devWorker?.args[1]).toBe(realAsset);
+
+    const pkgDir = mkdtempSync(join(tmpdir(), "keel-vad-pkg-"));
+    try {
+      const bundledWorker = join(pkgDir, "vad-worker.mjs");
+      writeFileSync(bundledWorker, "// packaged vad worker stub\n");
+      const pkgWorker = resolveVadWorkerCommand(realAsset, {
+        moduleDir: pkgDir,
+        execPath: "/usr/local/bin/node",
+        env: {},
+      });
+      expect(pkgWorker).toEqual({
+        command: "/usr/local/bin/node",
+        args: [bundledWorker, realAsset],
+      });
+    } finally {
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
   });
 });

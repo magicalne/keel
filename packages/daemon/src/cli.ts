@@ -51,10 +51,12 @@ export function resolveVoiceSidecarCommand(
   const isCompiled = moduleUrl.includes("/$bunfs/");
 
   if (!isCompiled) {
-    const sourceCandidate = join(
-      dirname(fileURLToPath(moduleUrl)),
-      "../../voice-sidecar/src/server-cli.ts",
-    );
+    const moduleDir = dirname(fileURLToPath(moduleUrl));
+    const siblingCandidate = join(moduleDir, "voice-sidecar.mjs");
+    if (existsSync(siblingCandidate)) {
+      return { command: execPath, args: [siblingCandidate] };
+    }
+    const sourceCandidate = join(moduleDir, "../../voice-sidecar/src/server-cli.ts");
     if (existsSync(sourceCandidate)) {
       return { command: execPath, args: [sourceCandidate] };
     }

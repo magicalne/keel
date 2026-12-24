@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { computeHmacSha256, createKeel } from "@keel/core";
 import { createGitHubWebhookSource } from "@keel/tools-builtin";
 import { WebSocket } from "ws";
@@ -121,6 +125,21 @@ describe("@keel/daemon", () => {
       env: {},
     });
     expect(missing).toBeNull();
+
+    const pkgDir = mkdtempSync(join(tmpdir(), "keel-daemon-pkg-"));
+    try {
+      const sibling = join(pkgDir, "voice-sidecar.mjs");
+      writeFileSync(sibling, "// packaged sidecar stub\n");
+      const fromPkg = resolveVoiceSidecarCommand({
+        moduleUrl: pathToFileURL(join(pkgDir, "keel.mjs")).href,
+        execPath: "/usr/local/bin/node",
+        repoPath: "/nonexistent/keel-repo",
+        env: {},
+      });
+      expect(fromPkg).toEqual({ command: "/usr/local/bin/node", args: [sibling] });
+    } finally {
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
   });
 
   test("auto-voice round-trip: VAD -> stt_final -> chat -> daemon auto-speaks reply -> barge-in", async () => {

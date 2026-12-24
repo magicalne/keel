@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  build-cli:
-    name: Build CLI (${{ matrix.target }})
+  build-pkg:
+    name: Build & Verify Package (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -30,19 +30,49 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build and package CLI binary
-        run: |
-          mkdir -p dist
-          bun build --compile apps/cli/src/index.ts --outfile "dist/keel"
-          chmod +x dist/keel
-          ./dist/keel --version
-          tar -czf "dist/keel-${{ matrix.target }}.tar.gz" -C dist keel
+      - name: Build npm/bun package tarball
+        run: bun run build:pkg
 
-      - name: Upload CLI archive
+      - name: Smoke test global install and native voice addons
+        run: |
+          PKG_TAR="$(pwd)/dist/keel.tgz"
+          rm -rf /tmp/keel-global
+          mkdir -p /tmp/keel-global
+          BUN_INSTALL=/tmp/keel-global bun add -g "$PKG_TAR"
+          (
+            cd /tmp
+            /tmp/keel-global/bin/keel --version | grep -q "0.3.0"
+            /tmp/keel-global/bin/keel --help
+            /tmp/keel-global/bin/keel setup-voice --check
+          )
+          PKG_ROOT="/tmp/keel-global/install/global/node_modules/@magicalne/keel"
+          test -f "$PKG_ROOT/dist/voice-sidecar.mjs"
+          test -f "$PKG_ROOT/dist/vad-worker.mjs"
+          test -f "$PKG_ROOT/assets/silero_vad.onnx"
+          (
+            cd "$PKG_ROOT"
+            bun -e '
+              import { createRequire } from "node:module";
+              import { pathToFileURL } from "node:url";
+              import { join } from "node:path";
+              const req = createRequire(join(process.cwd(), "package.json"));
+              const ort = req("onnxruntime-node");
+              if (typeof ort.InferenceSession?.create !== "function") throw new Error("onnxruntime-node failed");
+              const sherpa = req("sherpa-onnx-node");
+              if (typeof sherpa.OfflineTts !== "function") throw new Error("sherpa-onnx-node failed");
+              const tc = await import(pathToFileURL(Bun.resolveSync("transcribe-cpp", process.cwd())).href);
+              if (typeof tc.TranscribeModel?.load !== "function") throw new Error("transcribe-cpp failed");
+              console.log("native voice addons ok");
+            '
+          )
+          rm -rf /tmp/keel-global
+
+      - name: Upload package tarball
+        if: matrix.target == 'linux-x64'
         uses: actions/upload-artifact@v7
         with:
-          name: keel-cli-${{ matrix.target }}
-          path: dist/keel-${{ matrix.target }}.tar.gz
+          name: keel-pkg
+          path: dist/keel.tgz
           if-no-files-found: error
 
   build-android:
@@ -74,7 +104,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-cli, build-android]
+    needs: [build-pkg, build-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
