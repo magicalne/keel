@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitWorktreeWorkspaceProvider, RepoRegistry } from "../src/index.ts";
@@ -93,7 +93,7 @@ describe("@keel/workspace-worktree", () => {
     // Switch active repo by alias
     const switched = await reloaded.openRepo("alpha");
     expect(switched.active).toBe(true);
-    expect(reloaded.getActive()?.path).toBe(insideRepo);
+    expect(reloaded.getActive()?.path).toBe(realpathSync(insideRepo));
 
     // Remove active repo -> falls back to remaining repo without deleting files
     expect(reloaded.removeRepo(switched.id)).toBe(true);
