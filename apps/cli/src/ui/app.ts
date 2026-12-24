@@ -5,9 +5,11 @@
  * agy/pi sessions, and isolated git-worktree workers without agent-specific UI.
  */
 
-import { basename } from "node:path";
+import { homedir } from "node:os";
+import { basename, isAbsolute, relative, sep } from "node:path";
 import {
   type AutocompleteItem,
+  type AutocompleteSuggestions,
   CombinedAutocompleteProvider,
   Container,
   Editor,
@@ -38,16 +40,53 @@ import type {
   StateSnapshot,
   ThinkingEffort,
 } from "@keel/protocol";
+import { completeDirectoryPath } from "@keel/workspace-worktree";
 import qrcode from "qrcode";
 import { WebSocket } from "ws";
 import {
   HelpOverlay,
+  PathPromptOverlay,
   PickerOverlay,
   QrPairOverlay,
   ReviewOverlay,
   TextPromptOverlay,
 } from "./overlays.ts";
 import { type KeelUiTheme, UI_THEMES } from "./theme.ts";
+
+class KeelAutocompleteProvider extends CombinedAutocompleteProvider {
+  triggerCharacters = ["@", "~", "/"];
+
+  override async getSuggestions(
+    lines: string[],
+    cursorLine: number,
+    cursorCol: number,
+    options: { signal: AbortSignal; force?: boolean },
+  ): Promise<AutocompleteSuggestions | null> {
+    const currentLine = lines[cursorLine] ?? "";
+    const textBeforeCursor = currentLine.slice(0, cursorCol);
+    const trimmed = textBeforeCursor.trimStart();
+    if (
+      !options.force &&
+      !trimmed.startsWith("/") &&
+      !/(?:^|\s)@[^\s]*$/.test(textBeforeCursor) &&
+      !/(?:^|\s)(?:~\/|\.\/)[^\s]*$/.test(textBeforeCursor)
+    ) {
+      return null;
+    }
+    return super.getSuggestions(lines, cursorLine, cursorCol, options);
+  }
+}
+
+function initialRepoPrefix(workspaceDir: string): string {
+  const home = homedir();
+  const base = workspaceDir || home;
+  if (base === home) return "~/";
+  if (base.startsWith(`${home}${sep}`)) {
+    const rel = relative(home, base);
+    if (rel && !rel.startsWith("..") && !isAbsolute(rel)) return `~/${rel}/`;
+  }
+  return base.endsWith(sep) ? base : `${base}/`;
+}
 
 export interface PiStyleCliOptions {
   url: string;
@@ -118,8 +157,10 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
   const loaderSlot = new Container();
   const statusBar = new Text("", 1, 0);
   let activeLoader: Loader | undefined;
+  let streamingHeader: Text | undefined;
   let streamingMarkdown: Markdown | undefined;
   let streamingMsgId: string | undefined;
+  let streamingAgentId: string | undefined;
   let streamingBuffer = "";
 
   const editor = new Editor(tui, theme.editor, { paddingX: 1, autocompleteMaxVisible: 10 });
@@ -209,9 +250,15 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     transcript.addChild(new Spacer(1));
   };
 
-  const clearStreaming = (): void => {
+  const clearStreaming = (removeFromTranscript = false): void => {
+    if (removeFromTranscript) {
+      if (streamingHeader) transcript.removeChild(streamingHeader);
+      if (streamingMarkdown) transcript.removeChild(streamingMarkdown);
+    }
+    streamingHeader = undefined;
     streamingMarkdown = undefined;
     streamingMsgId = undefined;
+    streamingAgentId = undefined;
     streamingBuffer = "";
   };
 
@@ -223,15 +270,22 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
       `${theme.secondary("Workspace:")} ${theme.text(state.workspaceDir)}${repo ? `   ${theme.secondary("Repo:")} ${theme.cyan(repo.name)}${repo.branch ? theme.muted(` (${repo.branch})`) : ""}` : ""}`,
       `${theme.secondary("Session:")}   ${theme.text(sess?.title ?? "Meta Coordinator")} ${theme.muted(`(${sess?.agentKind ?? "pi-durable"} · ${formatSessionModel(sess)})`)}`,
       "",
-      `${theme.muted("Type")} ${theme.primary("/")} ${theme.muted("for commands  ·")} ${theme.primary("@")} ${theme.muted("for files  ·")} ${theme.primary("/pair")} ${theme.muted("QR (Ctrl+Q)  ·")} ${theme.primary("/switch")} ${theme.muted("(Ctrl+K)  ·")} ${theme.primary("/model")} ${theme.muted("(Ctrl+P)")}`,
+      `${theme.muted("Type")} ${theme.primary("/")} ${theme.muted("commands ·")} ${theme.primary("@")} ${theme.muted("files ·")} ${theme.cyan("Ctrl+Q")} ${theme.muted("pair ·")} ${theme.cyan("Ctrl+T")} ${theme.muted("voice ·")} ${theme.cyan("Ctrl+R")} ${theme.muted("repos ·")} ${theme.cyan("Ctrl+K")} ${theme.muted("switch ·")} ${theme.cyan("Ctrl+P")} ${theme.muted("model ·")} ${theme.primary("/help")}`,
     ];
     transcript.addChild(new Text(lines.join("\n"), 1, 1));
   };
 
   const renderSnapshotTranscript = (snap: StateSnapshot, forceDivider = false): void => {
     const changedSession = lastSessionId !== "" && lastSessionId !== state.activeSessionId;
+    const savedStream =
+      !changedSession &&
+      streamingMarkdown &&
+      streamingMsgId &&
+      !snap.chat.some((c) => c.id === streamingMsgId)
+        ? { id: streamingMsgId, agentId: streamingAgentId, buf: streamingBuffer }
+        : undefined;
     transcript.clear();
-    clearStreaming();
+    clearStreaming(false);
     if (changedSession || forceDivider) {
       const s = activeSession();
       const label = s
@@ -241,7 +295,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     }
     lastSessionId = state.activeSessionId;
 
-    if (snap.chat.length === 0) {
+    if (snap.chat.length === 0 && !savedStream) {
       addWelcomeBanner();
       tui.requestRender();
       return;
@@ -255,6 +309,15 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
       } else {
         transcript.addChild(new Text(theme.muted(entry.text), 1, 0));
       }
+    }
+    if (savedStream) {
+      streamingMsgId = savedStream.id;
+      streamingAgentId = savedStream.agentId;
+      streamingBuffer = savedStream.buf;
+      streamingHeader = new Text(theme.secondary(`◆ ${savedStream.agentId ?? "assistant"}`), 1, 0);
+      streamingMarkdown = new Markdown(savedStream.buf, 1, 0, theme.markdown);
+      transcript.addChild(streamingHeader);
+      transcript.addChild(streamingMarkdown);
     }
     tui.requestRender();
   };
@@ -385,15 +448,23 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
       name: "open",
       description: "Switch to or import a git repository",
       argumentHint: "<alias-or-path>",
-      getArgumentCompletions: (prefix): AutocompleteItem[] =>
-        state.repos
+      getArgumentCompletions: (prefix): AutocompleteItem[] => {
+        const repoMatches = state.repos
           .filter((r) => `${r.name} ${r.path}`.toLowerCase().includes(prefix.toLowerCase()))
-          .map((r) => ({ value: r.name, label: r.name, description: r.path })),
+          .map((r) => ({ value: r.name, label: r.name, description: r.path }));
+        const looksLikePath =
+          prefix.startsWith("~") || prefix.startsWith("/") || prefix.startsWith(".");
+        if (looksLikePath || repoMatches.length < 5) {
+          return [...repoMatches, ...completeRepoPathItems(prefix)].slice(0, 20);
+        }
+        return repoMatches;
+      },
     },
     {
       name: "import",
       description: "Import any git repository path",
       argumentHint: "<path> [alias]",
+      getArgumentCompletions: (prefix): AutocompleteItem[] => completeRepoPathItems(prefix),
     },
     {
       name: "worktree",
@@ -438,10 +509,10 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     },
     {
       name: "voice",
-      description: "Toggle TTS mute or pick provider",
-      argumentHint: "<auto|piper|kokoro|mute|unmute>",
+      description: "Voice Mode & local TTS settings (Ctrl+T)",
+      argumentHint: "<on|off|auto|piper|kokoro|mute|unmute>",
       getArgumentCompletions: (prefix): AutocompleteItem[] =>
-        ["auto", "piper", "kokoro", "mute", "unmute"]
+        ["on", "off", "auto", "piper", "kokoro", "mute", "unmute"]
           .filter((v) => v.startsWith(prefix.toLowerCase()))
           .map((v) => ({ value: v, label: v })),
     },
@@ -464,11 +535,37 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     },
   ];
 
+  const completeRepoPathItems = (prefix: string): AutocompleteItem[] => {
+    if (prefix.includes(" ")) return [];
+    return completeDirectoryPath(prefix, state.workspaceDir, 15).map((entry) => ({
+      value: entry.isGit ? entry.displayPath : `${entry.displayPath}/`,
+      label: entry.isGit ? `${entry.name} [git]` : `${entry.name}/`,
+      description: entry.displayPath,
+    }));
+  };
+
+  const openImportRepoPrompt = (): void => {
+    openOverlay(
+      new PathPromptOverlay(
+        "Import Git Repository",
+        "Type or Tab-complete a directory (git repos tagged [git]):",
+        initialRepoPrefix(state.workspaceDir),
+        (prefix) => completeDirectoryPath(prefix, state.workspaceDir, 20),
+        theme,
+        (repoPath) => {
+          closeOverlay();
+          if (repoPath) send({ type: "repo_import", path: repoPath, activate: true });
+        },
+        closeOverlay,
+      ),
+    );
+  };
+
   const refreshAutocomplete = (): void => {
     const cwd = activeCwd();
     if (cwd === lastAutocompleteCwd) return;
     lastAutocompleteCwd = cwd;
-    editor.setAutocompleteProvider(new CombinedAutocompleteProvider(buildSlashCommands(), cwd));
+    editor.setAutocompleteProvider(new KeelAutocompleteProvider(buildSlashCommands(), cwd));
   };
 
   const openPairQr = async (): Promise<void> => {
@@ -667,19 +764,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         (it) => {
           closeOverlay();
           if (it.value === "__import__") {
-            openOverlay(
-              new TextPromptOverlay(
-                "Import Git Repository",
-                "Enter repository path (supports ~):",
-                "~/Workspace/my-repo",
-                theme,
-                (repoPath) => {
-                  closeOverlay();
-                  if (repoPath) send({ type: "repo_import", path: repoPath, activate: true });
-                },
-                closeOverlay,
-              ),
-            );
+            openImportRepoPrompt();
           } else {
             send({ type: "repo_open", idOrPath: it.value.slice(5) });
           }
@@ -743,21 +828,29 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     const items: SelectItem[] = [
       {
         value: state.ttsMuted ? "unmute" : "mute",
-        label: state.ttsMuted ? "Unmute spoken replies" : "Mute spoken replies",
-        description: `Currently ${state.ttsMuted ? "muted" : "active"}`,
+        label: state.ttsMuted ? "Enable spoken replies" : "Mute spoken replies",
+        description: state.voiceReady
+          ? `Sidecar ready · currently ${state.ttsMuted ? "muted" : "on"}`
+          : "Sidecar standby / launched with --no-voice",
       },
       { value: "auto", label: "TTS: auto", description: "Piper -> Kokoro -> OS voice" },
       { value: "piper", label: "TTS: piper", description: "Fast CPU default (22.05 kHz)" },
       { value: "kokoro", label: "TTS: kokoro", description: "Kokoro-82M (24 kHz)" },
+      {
+        value: "__pair__",
+        label: "+ Pair Android for Hands-Free Mic (Ctrl+Q)",
+        description: "Use phone mic with PC Silero VAD + Parakeet STT",
+      },
     ];
     openOverlay(
       new PickerOverlay(
-        "Local Voice Settings",
+        "Voice Mode & Local TTS",
         items,
         theme,
         (it) => {
           closeOverlay();
-          if (it.value === "mute") send({ type: "voice_config", muted: true });
+          if (it.value === "__pair__") void openPairQr();
+          else if (it.value === "mute") send({ type: "voice_config", muted: true });
           else if (it.value === "unmute") send({ type: "voice_config", muted: false });
           else send({ type: "voice_config", ttsProvider: it.value });
         },
@@ -833,7 +926,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         await cleanupAndExit(0);
         return;
       case "/help":
-        openOverlay(new HelpOverlay(theme, closeOverlay));
+        openOverlay(new HelpOverlay(theme, closeOverlay, state.voiceReady));
         return;
       case "/pair":
         await openPairQr();
@@ -924,19 +1017,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         return;
       case "/import":
         if (!rest[0]) {
-          openOverlay(
-            new TextPromptOverlay(
-              "Import Git Repository",
-              "Enter repository path:",
-              "~/Workspace/my-repo",
-              theme,
-              (p) => {
-                closeOverlay();
-                if (p) send({ type: "repo_import", path: p, activate: true });
-              },
-              closeOverlay,
-            ),
-          );
+          openImportRepoPrompt();
         } else {
           send({
             type: "repo_import",
@@ -999,8 +1080,9 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         send({ type: "session_compact", sessionId: state.activeSessionId });
         return;
       case "/voice":
-        if (argStr === "mute") send({ type: "voice_config", muted: true });
-        else if (argStr === "unmute") send({ type: "voice_config", muted: false });
+        if (argStr === "mute" || argStr === "off") send({ type: "voice_config", muted: true });
+        else if (argStr === "unmute" || argStr === "on")
+          send({ type: "voice_config", muted: false });
         else if (argStr === "auto" || argStr === "piper" || argStr === "kokoro") {
           send({ type: "voice_config", ttsProvider: argStr });
         } else {
@@ -1067,6 +1149,14 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     }
     if (matchesKey(data, "ctrl+q")) {
       void openPairQr();
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+t")) {
+      openVoicePicker();
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+r")) {
+      openRepoPicker();
       return { consume: true };
     }
     if (matchesKey(data, "escape")) {
@@ -1155,15 +1245,34 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         case "agent_status":
           state.agentState = ev.state;
           state.statusText = ev.statusText;
+          if ((ev.state === "idle" || ev.state === "error") && streamingMarkdown) {
+            if (streamingBuffer.trim()) {
+              transcript.addChild(new Spacer(1));
+              clearStreaming(false);
+            } else {
+              clearStreaming(true);
+            }
+          }
           updateChrome();
           tui.requestRender();
           break;
         case "chat_delta": {
           if (ev.sessionId && ev.sessionId !== state.activeSessionId) break;
           if (!streamingMarkdown || streamingMsgId !== ev.id) {
+            if (streamingMarkdown) {
+              if (streamingBuffer.trim()) {
+                transcript.addChild(new Spacer(1));
+                clearStreaming(false);
+              } else {
+                clearStreaming(true);
+              }
+            }
             streamingMsgId = ev.id;
+            streamingAgentId = ev.agentId ?? "assistant";
             streamingBuffer = ev.delta;
+            streamingHeader = new Text(theme.secondary(`◆ ${streamingAgentId}`), 1, 0);
             streamingMarkdown = new Markdown(streamingBuffer, 1, 0, theme.markdown);
+            transcript.addChild(streamingHeader);
             transcript.addChild(streamingMarkdown);
           } else {
             streamingBuffer += ev.delta;
@@ -1178,12 +1287,18 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
           if (entry.role === "user") {
             addUserBubble(entry.text, entry.source);
           } else if (entry.role === "assistant") {
-            if (streamingMarkdown && streamingMsgId === entry.id) {
+            if (
+              streamingMarkdown &&
+              (streamingMsgId === entry.id || !streamingMsgId || entry.agentId === streamingAgentId)
+            ) {
+              if (streamingHeader && entry.agentId) {
+                streamingHeader.setText(theme.secondary(`◆ ${entry.agentId}`));
+              }
               streamingMarkdown.setText(entry.text);
               transcript.addChild(new Spacer(1));
-              clearStreaming();
+              clearStreaming(false);
             } else {
-              clearStreaming();
+              clearStreaming(true);
               addAssistantBlock(entry.text, entry.agentId);
             }
           } else {

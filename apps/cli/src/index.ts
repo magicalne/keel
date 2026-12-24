@@ -118,13 +118,13 @@ async function runUnifiedAde(opts: {
 export async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--version") || args.includes("-v")) {
-    console.log("keel 0.5.1");
+    console.log("keel 0.5.2");
     return;
   }
   if (args.includes("--help") || args.includes("-h") || args[0] === "help") {
     console.log(
       [
-        "keel 0.5.1 — Unified pi-style multi-agent ADE (inline CLI + LAN daemon + local voice)",
+        "keel 0.5.2 — Unified pi-style multi-agent ADE (inline CLI + LAN daemon + local voice)",
         "",
         "Usage:",
         "  keel [workspace-dir] [--workspace <dir>] [--host <ip>] [--port <n>] [--no-voice]",
@@ -137,8 +137,10 @@ export async function main() {
         "  keel pair [--url <ws://...>] [--token <token>]       Print LAN pairing QR code",
         "  keel status [--url <ws://...>] [--token <token>]     Check daemon health JSON",
         "",
-        "Key Commands (inside Keel):",
-        "  /pair (Ctrl+Q)  /switch (Ctrl+K)  /model (Ctrl+P)  /agent  /repo  /review  /ship  /help",
+        "Shortcuts (inside Keel):",
+        "  Ctrl+T voice   Ctrl+P model   Ctrl+K switch   Ctrl+R repo   Ctrl+Q pair   /help all",
+        "Key Commands:",
+        "  /pair  /switch  /model  /agent  /repo  /import <path>  /review  /ship  /voice  /help",
       ].join("\n"),
     );
     return;

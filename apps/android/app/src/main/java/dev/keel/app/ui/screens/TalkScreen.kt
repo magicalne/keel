@@ -92,7 +92,12 @@ fun TalkScreen(
         color = cs.secondaryContainer,
         modifier = Modifier.weight(1f, fill = false),
       ) {
-        val label = "${activeSess?.agentKind ?: state.defaultAgent} · ${activeSess?.modelId ?: state.defaultModel}"
+        val modelLabel = if (activeSess?.provider != null) {
+          "${activeSess.provider}/${activeSess.modelId}"
+        } else {
+          activeSess?.modelId ?: state.defaultModel
+        }
+        val label = "${activeSess?.agentKind ?: state.defaultAgent} · $modelLabel"
         Text(
           text = label,
           style = MaterialTheme.typography.labelSmall,

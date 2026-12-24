@@ -22,6 +22,7 @@
         "@keel/core": "workspace:*",
         "@keel/daemon": "workspace:*",
         "@keel/protocol": "workspace:*",
+        "@keel/workspace-worktree": "workspace:*",
         "qrcode": "^1.5.4",
         "ws": "^8.18.1",
       },

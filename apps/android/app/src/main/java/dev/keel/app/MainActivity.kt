@@ -508,6 +508,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
           onRemoveRepo = { id ->
             client.send(ClientCommandDto.RepoRemove(id = id))
           },
+          onCompletePath = { prefix -> client.completePaths(prefix) },
           onDismiss = { showWorkspaceSheet = false },
         )
       }
@@ -586,6 +587,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
           onRemoveRepo = { id ->
             client.send(ClientCommandDto.RepoRemove(id = id))
           },
+          onCompletePath = { prefix -> client.completePaths(prefix) },
           onSelectConnection = { connectTo(it) },
           onUnpairConnection = { removed ->
             val next = connections.filterNot { it.id == removed.id }

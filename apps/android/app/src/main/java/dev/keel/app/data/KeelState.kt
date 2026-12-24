@@ -130,6 +130,7 @@ object KeelStateReducer {
     is ServerProjectionEventDto.AgentStatus -> prev.copy(
       agentState = event.state,
       statusText = event.statusText,
+      streamingDeltas = if (event.state == "idle" || event.state == "error") emptyMap() else prev.streamingDeltas,
     )
 
     is ServerProjectionEventDto.ChatDelta -> {

@@ -18,6 +18,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import type { DiffFileEntry, PairInfo } from "@keel/protocol";
+import type { PathCompletionEntry } from "@keel/workspace-worktree";
 import type { KeelUiTheme } from "./theme.ts";
 
 function frameLines(
@@ -332,40 +333,198 @@ export class ReviewOverlay implements Component, Focusable {
   }
 }
 
+export class PathPromptOverlay implements Component, Focusable {
+  private _focused = false;
+  private readonly input: Input;
+  private list: SelectList;
+  private entries: PathCompletionEntry[] = [];
+
+  get focused(): boolean {
+    return this._focused;
+  }
+  set focused(val: boolean) {
+    this._focused = val;
+    this.input.focused = val;
+  }
+
+  constructor(
+    private readonly title: string,
+    private readonly promptLabel: string,
+    initialValue: string,
+    private readonly completePaths: (prefix: string) => PathCompletionEntry[],
+    private readonly theme: KeelUiTheme,
+    private readonly onSubmit: (path: string) => void,
+    private readonly onCancel: () => void,
+  ) {
+    this.input = new Input({ prompt: "› ", placeholder: "~/Workspace/my-repo" });
+    if (initialValue) this.input.setValue(initialValue);
+    this.list = this.buildList([]);
+    this.refreshCompletions();
+  }
+
+  private buildList(items: SelectItem[]): SelectList {
+    const list = new SelectList(items, 8, this.theme.selectList);
+    list.onCancel = () => this.onCancel();
+    return list;
+  }
+
+  private refreshCompletions(): void {
+    this.entries = this.completePaths(this.input.getValue());
+    const items: SelectItem[] = this.entries.map((e) => ({
+      value: e.displayPath,
+      label: e.isGit ? `${e.name}/ [git]` : `${e.name}/`,
+      description: e.displayPath,
+    }));
+    this.list = this.buildList(items);
+  }
+
+  invalidate(): void {
+    this.input.invalidate();
+    this.list.invalidate();
+  }
+
+  render(width: number): string[] {
+    const boxW = Math.max(46, Math.min(width, 84));
+    const innerW = Math.max(24, boxW - 4);
+    const body = [
+      this.theme.secondary(this.promptLabel),
+      ...this.input.render(innerW),
+      this.theme.border("─".repeat(innerW)),
+      ...(this.entries.length > 0
+        ? this.list.render(innerW)
+        : [this.theme.muted("  (no matching directories)")]),
+    ];
+    return frameLines(
+      this.title,
+      body,
+      "↑/↓ move  ·  Tab complete/open dir  ·  Enter import repo  ·  Esc cancel",
+      boxW,
+      this.theme,
+    );
+  }
+
+  handleInput(data: string): void {
+    if (matchesKey(data, "escape")) {
+      this.onCancel();
+      return;
+    }
+    if (matchesKey(data, "up") || matchesKey(data, "down")) {
+      this.list.handleInput(data);
+      return;
+    }
+    if (matchesKey(data, "tab")) {
+      const selectedVal = this.list.getSelectedItem()?.value;
+      const entry = this.entries.find((e) => e.displayPath === selectedVal);
+      if (entry) {
+        const next = entry.isGit ? entry.displayPath : `${entry.displayPath}/`;
+        this.input.setValue(next);
+        this.refreshCompletions();
+      }
+      return;
+    }
+    if (matchesKey(data, "enter") || matchesKey(data, "return")) {
+      const typed = this.input.getValue().trim();
+      const selectedVal = this.list.getSelectedItem()?.value;
+      const sel = this.entries.find((e) => e.displayPath === selectedVal);
+      const exactEntry = this.entries.find(
+        (e) =>
+          e.displayPath === typed ||
+          `${e.displayPath}/` === typed ||
+          e.path === typed ||
+          `${e.path}/` === typed,
+      );
+      if (exactEntry?.isGit) {
+        this.onSubmit(typed);
+        return;
+      }
+      if (sel?.isGit && (!typed || typed.endsWith("/") || !exactEntry)) {
+        this.onSubmit(sel.displayPath);
+        return;
+      }
+      if (sel && !sel.isGit && typed !== sel.displayPath && typed !== `${sel.displayPath}/`) {
+        this.input.setValue(`${sel.displayPath}/`);
+        this.refreshCompletions();
+        return;
+      }
+      this.onSubmit(typed);
+      return;
+    }
+    this.input.handleInput(data);
+    this.refreshCompletions();
+  }
+}
+
 export class HelpOverlay implements Component, Focusable {
   focused = false;
+  private scroll = 0;
+  private readonly pageHeight = 16;
+
   constructor(
     private readonly theme: KeelUiTheme,
     private readonly onClose: () => void,
+    private readonly voiceReady = false,
   ) {}
 
   invalidate(): void {}
 
+  private buildRows(): string[] {
+    const t = this.theme;
+    const voiceState = this.voiceReady
+      ? t.emerald("sidecar ready")
+      : t.muted("standby / --no-voice");
+    return [
+      t.bold(t.secondary("KEYBOARD SHORTCUTS")),
+      `  ${t.cyan("Ctrl+T")}            Voice Mode & local TTS settings  ${t.muted("(/voice)")}`,
+      `  ${t.cyan("Ctrl+P")}            Switch model for active session  ${t.muted("(/model)")}`,
+      `  ${t.cyan("Ctrl+K / Ctrl+L")}   Switch session / reload agent  ${t.muted("(/switch)")}`,
+      `  ${t.cyan("Ctrl+R")}            Open or import git repository  ${t.muted("(/repo)")}`,
+      `  ${t.cyan("Ctrl+Q")}            Show Android pairing QR code  ${t.muted("(/pair)")}`,
+      `  ${t.cyan("Ctrl+Y / Ctrl+N")}   Quick approve / deny pending tool gate`,
+      `  ${t.cyan("Tab")}               Autocomplete slash commands, args, and repo paths`,
+      `  ${t.cyan("Esc / Ctrl+C")}      Close overlay, abort reply, or exit`,
+      "",
+      `${t.bold(t.secondary("VOICE MODE"))}  ${t.muted("(")}${voiceState}${t.muted(")")}`,
+      `  ${t.text("• Local PC voice sidecar (Silero VAD + Parakeet STT + Piper/Kokoro TTS)")}`,
+      `    ${t.muted("starts automatically unless launched with --no-voice.")}`,
+      `  ${t.text("• Spoken replies:")} press ${t.cyan("Ctrl+T")} or run ${t.primary("/voice on|off|piper|kokoro")}.`,
+      `  ${t.text("• Hands-Free Mic:")} pair Android via ${t.cyan("Ctrl+Q")} and tap the Mic button (VAD/PTT).`,
+      `  ${t.text("• Missing models:")} run ${t.primary("keel setup-voice")} (check with ${t.primary("--check")}).`,
+      "",
+      t.bold(t.secondary("SLASH COMMANDS")),
+      `  ${t.primary("/pair")}              Show scannable Android QR pairing code`,
+      `  ${t.primary("/switch")}            Switch active chat session / reload agent`,
+      `  ${t.primary("/agent")}             Choose default agent or spawn repo/worktree session`,
+      `  ${t.primary("/model")}             Pick model for active session`,
+      `  ${t.primary("/effort")}            off | minimal | low | medium | high | xhigh | max`,
+      `  ${t.primary("/mode")}              plan | accept-edits | auto`,
+      `  ${t.primary("/repo /open")}        Browse, switch, or import git repositories`,
+      `  ${t.primary("/import <path>")}     Import git repo (live Tab path autocomplete)`,
+      `  ${t.primary("/worktree")}          Create or close isolated git worktree session`,
+      `  ${t.primary("/review /diff")}      Inspect file-by-file diff and send feedback`,
+      `  ${t.primary("/ship")}              Commit, push, or open PR from current session`,
+      `  ${t.primary("/approvals")}         Review pending approval gates`,
+      `  ${t.primary("/new /compact")}      Reset or compact active session history`,
+      `  ${t.primary("/voice")}             [on|off|mute|unmute|auto|piper|kokoro]`,
+      `  ${t.primary("/theme")}             Switch Obsidian Dark / Porcelain Light`,
+      `  ${t.primary("/quit")}              Exit Keel ADE`,
+    ];
+  }
+
   render(width: number): string[] {
     const t = this.theme;
-    const rows = [
-      `${t.primary("/pair")}              Show scannable Android QR pairing code  ${t.muted("(Ctrl+Q)")}`,
-      `${t.primary("/switch")}            Switch active chat session / reload agent  ${t.muted("(Ctrl+K)")}`,
-      `${t.primary("/agent")}             Choose default agent or spawn repo/worktree session`,
-      `${t.primary("/model")}             Pick model for active session  ${t.muted("(Ctrl+P)")}`,
-      `${t.primary("/effort")}            Set reasoning effort (off/low/medium/high/xhigh)`,
-      `${t.primary("/mode")}              Set execution mode (plan/accept-edits/auto)`,
-      `${t.primary("/repo /open")}        Browse or switch git repositories`,
-      `${t.primary("/import <path>")}     Import any git repository into registry`,
-      `${t.primary("/worktree")}          Create or close isolated git worktree session`,
-      `${t.primary("/review /diff")}      Inspect file-by-file diff and send feedback`,
-      `${t.primary("/ship")}              Commit, push, or open PR from current session`,
-      `${t.primary("/approvals")}         Review pending approval gates  ${t.muted("(Ctrl+Y / Ctrl+N)")}`,
-      `${t.primary("/new /compact")}      Reset or compact active session history`,
-      `${t.primary("/voice")}             Toggle mute or switch local TTS provider`,
-      `${t.primary("/theme")}             Switch Obsidian Dark / Porcelain Light`,
-      `${t.primary("/quit")}              Exit Keel ADE`,
-    ];
+    const rows = this.buildRows();
+    const maxScroll = Math.max(0, rows.length - this.pageHeight);
+    if (this.scroll > maxScroll) this.scroll = maxScroll;
+    const visible = rows.slice(this.scroll, this.scroll + this.pageHeight);
+    const scrollHint =
+      maxScroll > 0
+        ? `  ·  ${this.scroll + 1}-${Math.min(rows.length, this.scroll + this.pageHeight)}/${rows.length}`
+        : "";
     return frameLines(
-      "Keel Commands & Shortcuts",
-      rows,
-      "Type / for live autocomplete  ·  @ for files  ·  Esc close",
-      Math.max(52, Math.min(width, 84)),
+      "Keel Shortcuts, Voice & Commands",
+      visible,
+      `↑/↓ scroll  ·  / autocomplete  ·  @ files  ·  Esc close${scrollHint}`,
+      Math.max(54, Math.min(width, 86)),
       t,
     );
   }
@@ -373,6 +532,10 @@ export class HelpOverlay implements Component, Focusable {
   handleInput(data: string): void {
     if (matchesKey(data, "escape") || matchesKey(data, "enter") || data === "q" || data === "Q") {
       this.onClose();
+    } else if (matchesKey(data, "down") || data === "j") {
+      this.scroll += 2;
+    } else if (matchesKey(data, "up") || data === "k") {
+      this.scroll = Math.max(0, this.scroll - 2);
     }
   }
 }

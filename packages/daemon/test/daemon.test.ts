@@ -633,6 +633,18 @@ describe("@keel/daemon", () => {
       expect(resetCalled).toBe(1);
 
       // Modify file in repoDir -> verify structured worktree_diff + worktree_ship commit
+      const fsResp = await fetch(
+        `http://127.0.0.1:${pair.port}/api/fs/complete?prefix=${encodeURIComponent(repoDir)}`,
+        { headers: { authorization: "Bearer sm-tok" } },
+      );
+      expect(fsResp.status).toBe(200);
+      const fsJson = (await fsResp.json()) as {
+        ok: boolean;
+        entries: Array<{ name: string; isGit: boolean }>;
+      };
+      expect(fsJson.ok).toBe(true);
+      expect(fsJson.entries.some((e) => e.isGit)).toBe(true);
+
       writeFileSync(join(repoDir, "README.md"), "# demo updated\n");
       ws.send(JSON.stringify({ type: "worktree_diff", sessionId: newSessionId }));
       const diffEv = await waitFor((e) => e.type === "diff_result");

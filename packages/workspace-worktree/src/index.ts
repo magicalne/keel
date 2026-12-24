@@ -9,6 +9,7 @@ import { join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { WorkspaceDiffResult, WorkspaceProvider, WorkspaceRef } from "@keel/core";
 
+export * from "./path-complete.ts";
 export * from "./repo-registry.ts";
 
 const execFileAsync = promisify(execFile);

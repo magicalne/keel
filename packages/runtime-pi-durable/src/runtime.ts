@@ -92,6 +92,7 @@ export class PiDurableRuntime implements DurableRuntime {
   private readonly watchers = new Map<string, Set<(ev: DurableEvent) => void>>();
   private readonly activeStreams = new Map<string, () => Promise<unknown>>();
   private readonly lastAssistantText = new Map<string, string>();
+  private readonly activeMessageIds = new Map<string, string>();
   private readonly seenFinalIds = new Set<string>();
   private readonly seenToolStarts = new Set<string>();
   private readonly seenToolEnds = new Set<string>();
@@ -582,12 +583,19 @@ export class PiDurableRuntime implements DurableRuntime {
         const key = `${sessionId}:partial`;
         const prev = this.lastAssistantText.get(key) ?? "";
         if (text.length > prev.length && text.startsWith(prev)) {
+          let msgId = this.activeMessageIds.get(sessionId);
+          if (!msgId) {
+            msgId = `meta-${randomUUID().slice(0, 8)}`;
+            this.activeMessageIds.set(sessionId, msgId);
+          }
           this.emitEvent(sessionId, {
             type: "text_delta",
             sessionId,
-            messageId: String(live?.run?.taskId ?? "meta-msg"),
+            messageId: msgId,
             delta: text.slice(prev.length),
           });
+          this.lastAssistantText.set(key, text);
+        } else if (text.length < prev.length || (text.length > 0 && !text.startsWith(prev))) {
           this.lastAssistantText.set(key, text);
         }
       } else {
@@ -633,6 +641,9 @@ export class PiDurableRuntime implements DurableRuntime {
         const msg = (entry as any).model?.[0];
         if (!msg) continue;
         this.seenFinalIds.add(entryId);
+        const streamMsgId = this.activeMessageIds.get(sessionId);
+        this.activeMessageIds.delete(sessionId);
+        this.lastAssistantText.delete(`${sessionId}:partial`);
         if (msg.stopReason === "error") {
           this.emitEvent(sessionId, {
             type: "error",
@@ -649,13 +660,15 @@ export class PiDurableRuntime implements DurableRuntime {
           this.emitEvent(sessionId, {
             type: "message_final",
             sessionId,
-            messageId: `msg-${entryId}-${randomUUID().slice(0, 6)}`,
+            messageId: streamMsgId ?? `msg-${entryId}-${randomUUID().slice(0, 6)}`,
             text,
           });
         }
       }
 
       if (!busy && prevBusy) {
+        this.activeMessageIds.delete(sessionId);
+        this.lastAssistantText.delete(`${sessionId}:partial`);
         this.emitEvent(sessionId, { type: "run_end", sessionId });
       }
     };

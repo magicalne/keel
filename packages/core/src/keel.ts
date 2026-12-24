@@ -196,6 +196,7 @@ export class KeelInstance {
   async submitUserMessage(text: string, source: MessageSource = "text"): Promise<ChatEntry> {
     const entry: ChatEntry = {
       id: `u-${randomUUID().slice(0, 8)}`,
+      sessionId: "meta",
       role: "user",
       text,
       source,
@@ -289,11 +290,13 @@ export class KeelInstance {
           delta: ev.delta,
           role: "assistant",
           agentId: "meta",
+          sessionId: "meta",
         });
         break;
       case "message_final": {
         const entry: ChatEntry = {
           id: ev.messageId,
+          sessionId: "meta",
           role: "assistant",
           text: ev.text,
           source: "text",

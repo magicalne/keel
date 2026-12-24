@@ -155,8 +155,25 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
           status: "final",
         },
       });
+      const replyId = `a-${Date.now()}`;
+      keel.projections.publish({
+        type: "chat_delta",
+        id: replyId,
+        delta: "**Ack:** ",
+        role: "assistant",
+        agentId: "meta",
+        sessionId: sessionManager.getActiveId(),
+      });
+      keel.projections.publish({
+        type: "chat_delta",
+        id: replyId,
+        delta: text,
+        role: "assistant",
+        agentId: "meta",
+        sessionId: sessionManager.getActiveId(),
+      });
       const reply = {
-        id: `a-${Date.now()}`,
+        id: replyId,
         sessionId: sessionManager.getActiveId(),
         role: "assistant" as const,
         text: `**Ack:** ${text}`,
@@ -250,11 +267,34 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
       await Bun.sleep(150);
     }
 
-    // 6. Send chat message and verify Markdown reply renders
+    // 6. Send chat message and verify streamed Markdown reply renders ONCE with header
     tmux("send-keys", "-t", session, "hello keel", "Enter");
     const chatPane = await waitForPane(session, "Ack: hello keel");
-    if (!chatPane.includes("Ack: hello keel")) {
-      throw new Error(`Chat reply missing at ${cols}x${rows}:\n${chatPane}`);
+    const occurrences = chatPane.split("Ack: hello keel").length - 1;
+    if (occurrences !== 1 || !chatPane.includes("◆ meta")) {
+      throw new Error(
+        `Streamed chat reply duplicated or missing header (count=${occurrences}) at ${cols}x${rows}:\n${chatPane}`,
+      );
+    }
+
+    // 7. `/help` shows Keyboard Shortcuts & Voice Mode guide
+    if (cols >= 110) {
+      tmux("send-keys", "-t", session, "/help", "Enter");
+      const hPane = await waitForPane(session, "VOICE MODE");
+      if (!hPane.includes("Ctrl+T") || !hPane.includes("KEYBOARD SHORTCUTS")) {
+        throw new Error(`/help missing shortcuts or voice mode:\n${hPane}`);
+      }
+      tmux("send-keys", "-t", session, "Escape");
+      await Bun.sleep(120);
+
+      // 8. Bare `/import` opens PathPromptOverlay with directory autocomplete
+      tmux("send-keys", "-t", session, "/import", "Enter");
+      const pPane = await waitForPane(session, "Import Git Repository");
+      if (!pPane.includes("Tab complete")) {
+        throw new Error(`/import did not open PathPromptOverlay:\n${pPane}`);
+      }
+      tmux("send-keys", "-t", session, "Escape");
+      await Bun.sleep(120);
     }
 
     tmux("send-keys", "-t", session, "/quit", "Enter");

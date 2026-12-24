@@ -165,4 +165,59 @@ describe("runtime-pi-durable models & coordinator config", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("PiDurableRuntime emits matching messageId across text_delta and message_final for multiple turns", async () => {
+    const { models, faux, modelRef } = createTestModels({
+      provider: "zai-coding-cn",
+      modelId: "glm-5.3-flash",
+    });
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("First streamed reply with enough text.")]),
+      fauxAssistantMessage([fauxText("Second streamed reply with enough text.")]),
+    ]);
+    const rt = new PiDurableRuntime({
+      storage: "memory",
+      models,
+      defaultModel: modelRef,
+      defaultThinkingLevel: "off",
+      partialIntervalMs: 1,
+    });
+    await rt.open();
+    rt.resume();
+    const seen: Array<{ type: string; messageId?: string }> = [];
+    const unsub = rt.watchEvents("meta", (ev) => {
+      if (ev.type === "text_delta" || ev.type === "message_final") {
+        seen.push({ type: ev.type, messageId: ev.messageId });
+      }
+    });
+    try {
+      const s1 = await rt.submit("meta", { content: "one", requestId: "m-1" });
+      await s1.wait();
+      const s2 = await rt.submit("meta", { content: "two", requestId: "m-2" });
+      await s2.wait();
+
+      const finals = seen.filter((e) => e.type === "message_final");
+      expect(finals.length).toBe(2);
+      expect(finals[0]?.messageId).not.toBe(finals[1]?.messageId);
+
+      // Every delta emitted before a final must carry that final's exact messageId
+      let currentDeltaIds: string[] = [];
+      let matchedFinalIdx = 0;
+      for (const ev of seen) {
+        if (ev.type === "text_delta" && ev.messageId) {
+          currentDeltaIds.push(ev.messageId);
+        } else if (ev.type === "message_final") {
+          for (const did of currentDeltaIds) {
+            expect(did).toBe(finals[matchedFinalIdx]!.messageId ?? "");
+          }
+          currentDeltaIds = [];
+          matchedFinalIdx++;
+        }
+      }
+      expect(matchedFinalIdx).toBe(2);
+    } finally {
+      unsub();
+      await rt.close();
+    }
+  });
 });

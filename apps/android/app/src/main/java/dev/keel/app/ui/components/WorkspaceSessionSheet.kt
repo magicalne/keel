@@ -34,6 +34,7 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TonalToggleButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,11 +45,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.keel.app.data.PathCompletionDto
 import dev.keel.app.protocol.AgentRuntimeInfoDto
 import dev.keel.app.protocol.RepoRecordDto
 import dev.keel.app.protocol.SessionRecordDto
 import dev.keel.app.ui.theme.KeelIcons
 import dev.keel.app.ui.theme.LocalKeelSemantics
+import kotlinx.coroutines.delay
 
 /**
  * 1-tap Material 3 sheet for switching sessions/agents, launching new repo
@@ -68,6 +71,7 @@ fun WorkspaceSessionSheet(
   onOpenRepo: (String) -> Unit,
   onImportRepo: (String) -> Unit,
   onRemoveRepo: (String) -> Unit,
+  onCompletePath: suspend (String) -> List<PathCompletionDto> = { emptyList() },
   onDismiss: () -> Unit,
 ) {
   val cs = MaterialTheme.colorScheme
@@ -331,6 +335,11 @@ fun WorkspaceSessionSheet(
         }
       }
       Spacer(Modifier.height(10.dp))
+      var suggestions by remember { mutableStateOf<List<PathCompletionDto>>(emptyList()) }
+      LaunchedEffect(repoInput, workspaceDir) {
+        delay(180)
+        suggestions = onCompletePath(repoInput.ifBlank { workspaceDir ?: "" }).take(5)
+      }
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -356,6 +365,46 @@ fun WorkspaceSessionSheet(
           contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         ) {
           Text("Import", style = MaterialTheme.typography.labelLarge)
+        }
+      }
+      if (suggestions.isNotEmpty()) {
+        Spacer(Modifier.height(6.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          for (s in suggestions) {
+            Surface(
+              onClick = {
+                repoInput = if (s.isGit) s.displayPath else "${s.displayPath}/"
+              },
+              shape = RoundedCornerShape(12.dp),
+              color = cs.surfaceContainer,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "${s.name}/",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = cs.onSurface,
+                  fontFamily = FontFamily.Monospace,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                if (s.isGit) {
+                  Surface(shape = CircleShape, color = cs.primaryContainer) {
+                    Text(
+                      text = "git",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = cs.onPrimaryContainer,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

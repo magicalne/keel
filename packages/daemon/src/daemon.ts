@@ -21,6 +21,7 @@ import {
   parseClientCommand,
 } from "@keel/protocol";
 import type { RepoRegistryLike } from "@keel/tools-builtin";
+import { completeDirectoryPath } from "@keel/workspace-worktree";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   type KeelHostConfig,
@@ -286,7 +287,7 @@ export class KeelDaemon {
         ok: true,
         profileId: this.opts.keel.profileId,
         machine: this.opts.machine,
-        version: this.opts.version ?? "0.5.1",
+        version: this.opts.version ?? "0.5.2",
         activeTasks,
         pendingApprovals,
         voiceReady: this.opts.voice?.ready() ?? false,
@@ -303,6 +304,23 @@ export class KeelDaemon {
         return;
       }
       sendJson(res, 200, { ok: true, pair: this.pairInfo });
+      return;
+    }
+
+    if (method === "GET" && path === "/api/fs/complete") {
+      const auth = req.headers.authorization?.replace(/^Bearer\s+/i, "");
+      const localCaller =
+        isLoopback(req.socket.remoteAddress) && isLoopbackHostHeader(req.headers.host);
+      if (!localCaller && !tokensMatch(auth, this.opts.token)) {
+        sendJson(res, 401, { ok: false, error: "unauthorized" });
+        return;
+      }
+      const prefix = new URL(req.url ?? "/", "http://local").searchParams.get("prefix") ?? "";
+      const baseDir = this.opts.repoRegistry?.getWorkspaceDir() ?? process.cwd();
+      sendJson(res, 200, {
+        ok: true,
+        entries: completeDirectoryPath(prefix, baseDir),
+      });
       return;
     }
 
@@ -396,7 +414,7 @@ export class KeelDaemon {
           type: "hello_ok",
           profileId: this.opts.keel.profileId,
           machine: this.opts.machine,
-          version: this.opts.version ?? "0.5.1",
+          version: this.opts.version ?? "0.5.2",
           voiceReady: this.opts.voice?.ready() ?? false,
           snapshot: this.buildSnapshot(),
         });

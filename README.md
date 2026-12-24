@@ -9,7 +9,7 @@ Keel separates **durable orchestration** (`@keel/core` + `@keel/runtime-pi-durab
 - **Pure Kernel (`@keel/core`)**: SQLite WAL event log, HMAC-verified webhooks, 3-tier routing, synthetic probes, approval governance, Task Tree + Collaboration Board + `@mention` waking. Zero UI, voice, git, or runtime imports.
 - **Durable Execution (`@keel/runtime-pi-durable`)**: Survives mid-turn restarts and suspends tool approvals durably on signals.
 - **Multi-Agent Adapters**: `@keel/adapter-pi` (`pi --mode rpc`, strict LF-only JSONL framing) and `@keel/adapter-agy` (Gemini/Claude via `agy` CLI) as heterogeneous worker runtimes, plus isolated `@keel/workspace-worktree`. The Meta Coordinator runs in-process on `@earendil-works/pi-durable` backed by `@earendil-works/pi-coding-agent`'s embedded `ModelRuntime` (reusing `~/.pi/agent` auth, `models.json`, `settings.json` `defaultProvider`/`defaultModel`/`enabledModels`, and API key env vars).
-- **PC CLI (`apps/cli`)**: Uniform **`pi`-style inline scrollback ADE** built on `@earendil-works/pi-tui` — normal terminal scrollback, rich streaming Markdown, multi-line `Editor` with live `/` command and `@` file autocomplete, scannable `/pair` QR overlay (`Ctrl+Q`), fuzzy pickers for `/switch` (`Ctrl+K`), `/model` (`Ctrl+P`), `/agent`, `/repo`, `/review`, `/ship`, `/voice`, and `/approvals` (`Ctrl+Y`/`Ctrl+N`). One chat UI reloads seamlessly across Meta, repo-bound `agy`/`pi` sessions, and isolated git worktrees.
+- **PC CLI (`apps/cli`)**: Uniform **`pi`-style inline scrollback ADE** built on `@earendil-works/pi-tui` — normal terminal scrollback, rich streaming Markdown, multi-line `Editor` with live `/` command, repo path, and `@` file autocomplete, scannable `/pair` QR overlay (`Ctrl+Q`), fuzzy pickers for `/switch` (`Ctrl+K`), `/model` (`Ctrl+P`), `/agent`, `/repo` (`Ctrl+R`, live path autocomplete popup), `/review`, `/ship`, `/voice` (`Ctrl+T`), and `/approvals` (`Ctrl+Y`/`Ctrl+N`). One chat UI reloads seamlessly across Meta, repo-bound `agy`/`pi` sessions, and isolated git worktrees.
 - **Android App (`apps/android`)**: Native Jetpack Compose built on **Material 3 Expressive** (`Now` / `Talk` / `Feed`, `HorizontalFloatingToolbar` + Voice FAB, connected `ButtonGroup` segments/actions, 1-tap **Workspace & Sessions** and **Model & Agent Controls** sheets, file-by-file diff review with feedback + Commit/Push/PR/Archive, Hands-Free VAD / Push-to-Talk Voice Stage with mute toggle, and local approval notifications).
 - **Local PC Voice Sidecar (`@keel/voice-sidecar`)**: Runs Silero VAD, local **Parakeet** STT (`transcribe-cpp` `.gguf`), and local streaming TTS (**Piper** `vits-piper-en_US-amy-medium` via `sherpa-onnx-node` default, **Kokoro-82M** via `kokoro-js`, or OS fallback `say`/`espeak-ng`) on your PC with hardware AEC and instant barge-in on Android.
 
@@ -43,9 +43,9 @@ Inside the ADE:
 - `/pair` (`Ctrl+Q`) — scannable QR pairing code overlay for the Android app
 - `/switch` (`Ctrl+K`) — reload the uniform chat UI onto Meta, any repo agent (`agy`/`pi`), or worktree session
 - `/model` (`Ctrl+P`), `/effort`, `/mode`, `/agent` — live model picker (embedded `pi-durable` `ModelRuntime` models for Meta, `agy models` / `pi` models for workers), reasoning effort, execution mode, and default worker agent
-- `/repo`, `/open <alias-or-path>`, `/import <path> [alias]` — switch or import any git repository (synced live with Android)
+- `/repo` (`Ctrl+R`), `/open <alias-or-path>`, `/import <path> [alias]` — switch or import any git repository with live directory & `[git]` path autocomplete (synced live with Android)
 - `/worktree new <name>` / `/review` (`/diff`) / `/ship` — isolated worktrees, file-by-file diff review with inline feedback, and Commit / Push / PR
-- `/voice`, `/new`, `/compact`, `/theme`, `/help`, `/quit` (`Ctrl+Y`/`Ctrl+N` for pending approvals)
+- `/voice` (`Ctrl+T`), `/new`, `/compact`, `/theme`, `/help` (full keyboard shortcuts + voice mode guide), `/quit` (`Ctrl+Y`/`Ctrl+N` for pending approvals)
 
 ### Secondary / Headless Commands
 

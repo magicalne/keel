@@ -4,10 +4,13 @@ import android.os.Handler
 import android.os.Looper
 import dev.keel.app.protocol.ClientCommandDto
 import dev.keel.app.protocol.ServerProjectionEventDto
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -15,7 +18,22 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+
+@Serializable
+data class PathCompletionDto(
+  val path: String,
+  val displayPath: String,
+  val name: String,
+  val isGit: Boolean = false,
+)
+
+@Serializable
+private data class PathCompletionResponseDto(
+  val ok: Boolean = false,
+  val entries: List<PathCompletionDto> = emptyList(),
+)
 
 class KeelClient {
   private val json = Json {
@@ -107,5 +125,27 @@ class KeelClient {
 
   fun clearNotice() {
     _state.update { it.copy(lastNotice = null) }
+  }
+
+  suspend fun completePaths(prefix: String): List<PathCompletionDto> = withContext(Dispatchers.IO) {
+    val conn = currentConnection ?: return@withContext emptyList()
+    val encoded = URLEncoder.encode(prefix, "UTF-8")
+    val url = "${conn.httpUrl.trimEnd('/')}/api/fs/complete?prefix=$encoded"
+    val req = Request.Builder()
+      .url(url)
+      .header("Authorization", "Bearer ${conn.token}")
+      .get()
+      .build()
+    val shortHttp = http.newBuilder()
+      .connectTimeout(2, TimeUnit.SECONDS)
+      .readTimeout(2, TimeUnit.SECONDS)
+      .build()
+    runCatching {
+      shortHttp.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) return@use emptyList()
+        val body = resp.body?.string() ?: return@use emptyList()
+        json.decodeFromString<PathCompletionResponseDto>(body).entries
+      }
+    }.getOrDefault(emptyList())
   }
 }
