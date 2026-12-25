@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <!-- Single-color Keel silhouette for Material You theming and UI tinting -->
+  <path
+    fill="currentColor"
+    fill-rule="nonzero"
+    d="M 482 138 L 180 440 L 482 880 L 482 618 L 360 440 L 482 318 Z M 542 138 L 844 440 L 542 880 L 542 618 L 664 440 L 542 318 Z M 512 356 L 596 440 L 512 562 L 428 440 Z"
+  />
+</svg>

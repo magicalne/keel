@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <!-- Obsidian Dark M3 Expressive tonal tile surface -->
+    <linearGradient id="bg-obsidian" x1="128" y1="64" x2="896" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171E2B" />
+      <stop offset="48%" stop-color="#141923" />
+      <stop offset="100%" stop-color="#0E1117" />
+    </linearGradient>
+
+    <!-- Subtle ambient cyan bloom behind the keel -->
+    <radialGradient id="ambient-cyan" cx="460" cy="400" r="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16" />
+      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#0E1117" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle warm copper glow behind core -->
+    <radialGradient id="ambient-copper" cx="520" cy="470" r="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E8965A" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#E8965A" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle inner tile rim -->
+    <linearGradient id="tile-rim" x1="160" y1="64" x2="864" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28" />
+      <stop offset="45%" stop-color="#2B3444" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#E8965A" stop-opacity="0.20" />
+    </linearGradient>
+
+    <!-- Port (Left) Keel Blade — Luminous Cyan -->
+    <linearGradient id="blade-port" x1="220" y1="160" x2="480" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" />
+      <stop offset="42%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+
+    <!-- Starboard (Right) Keel Blade — Sculpted Deep Cyan-Cobalt -->
+    <linearGradient id="blade-starboard" x1="560" y1="160" x2="800" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="45%" stop-color="#0EA5E9" />
+      <stop offset="100%" stop-color="#1E4E79" />
+    </linearGradient>
+
+    <!-- Control-Plane Core — Warm Copper / Amber -->
+    <linearGradient id="core-copper" x1="440" y1="360" x2="584" y2="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7C28E" />
+      <stop offset="48%" stop-color="#E8965A" />
+      <stop offset="100%" stop-color="#C26A2D" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded-square Obsidian tile -->
+  <rect x="0" y="0" width="1024" height="1024" rx="224" ry="224" fill="url(#bg-obsidian)" />
+  <rect x="0" y="0" width="1024" height="1024" rx="224" ry="224" fill="url(#ambient-cyan)" />
+  <rect x="0" y="0" width="1024" height="1024" rx="224" ry="224" fill="url(#ambient-copper)" />
+  <rect x="3" y="3" width="1018" height="1018" rx="221" ry="221" stroke="url(#tile-rim)" stroke-width="6" />
+
+  <!-- Port (Left) Keel Fin -->
+  <path d="M 482 138 L 180 440 L 482 880 L 482 618 L 360 440 L 482 318 Z" fill="url(#blade-port)" />
+  <!-- Port upper waterline bevel highlight -->
+  <path d="M 482 138 L 180 440 L 360 440 L 482 318 Z" fill="#E0F2FE" fill-opacity="0.22" />
+
+  <!-- Starboard (Right) Keel Fin -->
+  <path d="M 542 138 L 844 440 L 542 880 L 542 618 L 664 440 L 542 318 Z" fill="url(#blade-starboard)" />
+  <!-- Starboard lower hull shade facet -->
+  <path d="M 664 440 L 844 440 L 542 880 L 542 618 Z" fill="#0B1320" fill-opacity="0.24" />
+
+  <!-- Warm Copper / Amber Control-Plane Diamond Core -->
+  <path d="M 512 356 L 596 440 L 512 562 L 428 440 Z" fill="url(#core-copper)" />
+  <!-- Core light & shadow facets -->
+  <path d="M 512 356 L 512 440 L 428 440 Z" fill="#FFF3E6" fill-opacity="0.30" />
+  <path d="M 512 440 L 596 440 L 512 562 Z" fill="#6B310B" fill-opacity="0.22" />
+</svg>

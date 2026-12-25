@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:aapt="http://schemas.android.com/aapt"
+  android:width="108dp"
+  android:height="108dp"
+  android:viewportWidth="108"
+  android:viewportHeight="108">
+  <!-- Port (Left) Keel Fin — fits inside 66dp adaptive safe zone -->
+  <path android:pathData="M51.6,24.32 L27.44,48.48 L51.6,83.68 L51.6,62.72 L41.84,48.48 L51.6,38.72 Z">
+    <aapt:attr name="android:fillColor">
+      <gradient
+        android:startX="30"
+        android:startY="26"
+        android:endX="52"
+        android:endY="83"
+        android:type="linear">
+        <item android:offset="0.0" android:color="#FF7DD3FC" />
+        <item android:offset="0.42" android:color="#FF38BDF8" />
+        <item android:offset="1.0" android:color="#FF0284C7" />
+      </gradient>
+    </aapt:attr>
+  </path>
+  <path
+    android:fillColor="#38E0F2FE"
+    android:pathData="M51.6,24.32 L27.44,48.48 L41.84,48.48 L51.6,38.72 Z" />
+
+  <!-- Starboard (Right) Keel Fin -->
+  <path android:pathData="M56.4,24.32 L80.56,48.48 L56.4,83.68 L56.4,62.72 L66.16,48.48 L56.4,38.72 Z">
+    <aapt:attr name="android:fillColor">
+      <gradient
+        android:startX="58"
+        android:startY="26"
+        android:endX="78"
+        android:endY="83"
+        android:type="linear">
+        <item android:offset="0.0" android:color="#FF38BDF8" />
+        <item android:offset="0.45" android:color="#FF0EA5E9" />
+        <item android:offset="1.0" android:color="#FF1E4E79" />
+      </gradient>
+    </aapt:attr>
+  </path>
+  <path
+    android:fillColor="#3D0B1320"
+    android:pathData="M66.16,48.48 L80.56,48.48 L56.4,83.68 L56.4,62.72 Z" />
+
+  <!-- Warm Copper / Amber Control-Plane Diamond Core -->
+  <path android:pathData="M54,41.76 L60.72,48.48 L54,58.24 L47.28,48.48 Z">
+    <aapt:attr name="android:fillColor">
+      <gradient
+        android:startX="48"
+        android:startY="42"
+        android:endX="60"
+        android:endY="58"
+        android:type="linear">
+        <item android:offset="0.0" android:color="#FFF7C28E" />
+        <item android:offset="0.48" android:color="#FFE8965A" />
+        <item android:offset="1.0" android:color="#FFC26A2D" />
+      </gradient>
+    </aapt:attr>
+  </path>
+  <path
+    android:fillColor="#4DFFF3E6"
+    android:pathData="M54,41.76 L54,48.48 L47.28,48.48 Z" />
+  <path
+    android:fillColor="#386B310B"
+    android:pathData="M54,48.48 L60.72,48.48 L54,58.24 Z" />
+</vector>

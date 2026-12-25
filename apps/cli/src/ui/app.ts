@@ -283,10 +283,20 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
   const addWelcomeBanner = (): void => {
     const sess = activeSession();
     const repo = activeRepo();
+    const cols = process.stdout.columns || Number(process.env.COLUMNS) || 80;
+    const infoWidth = Math.max(24, cols - 10);
+    const emblem = [
+      ` ${theme.cyan("◢")} ${theme.primary("◣")} `,
+      `${theme.cyan("◀")} ${theme.amber("◆")} ${theme.primary("▶")}`,
+      ` ${theme.cyan("◥")} ${theme.primary("◤")} `,
+    ];
+    const headerInfo = `${theme.bold(theme.primary("Keel ADE"))}  ${theme.muted(`· ${state.machine}`)}`;
+    const workspaceInfo = `${theme.secondary("Workspace:")} ${theme.text(state.workspaceDir)}${repo ? `   ${theme.secondary("Repo:")} ${theme.cyan(repo.name)}${repo.branch ? theme.muted(` (${repo.branch})`) : ""}` : ""}`;
+    const sessionInfo = `${theme.secondary("Session:")}   ${theme.text(sess?.title ?? "Meta Coordinator")} ${theme.muted(`(${sess?.agentKind ?? "pi-durable"} · ${formatSessionModel(sess)})`)}`;
     const lines = [
-      `${theme.bold(theme.primary("◆ Keel ADE"))}  ${theme.muted(`· ${state.machine}`)}`,
-      `${theme.secondary("Workspace:")} ${theme.text(state.workspaceDir)}${repo ? `   ${theme.secondary("Repo:")} ${theme.cyan(repo.name)}${repo.branch ? theme.muted(` (${repo.branch})`) : ""}` : ""}`,
-      `${theme.secondary("Session:")}   ${theme.text(sess?.title ?? "Meta Coordinator")} ${theme.muted(`(${sess?.agentKind ?? "pi-durable"} · ${formatSessionModel(sess)})`)}`,
+      `${emblem[0]}  ${truncateToWidth(headerInfo, infoWidth)}`,
+      `${emblem[1]}  ${truncateToWidth(workspaceInfo, infoWidth)}`,
+      `${emblem[2]}  ${truncateToWidth(sessionInfo, infoWidth)}`,
       "",
       `${theme.muted("Type")} ${theme.primary("/")} ${theme.muted("commands ·")} ${theme.primary("@")} ${theme.muted("repos & files ·")} ${theme.cyan("Ctrl+Q")} ${theme.muted("pair ·")} ${theme.cyan("Ctrl+T")} ${theme.muted("voice ·")} ${theme.cyan("Ctrl+R")} ${theme.muted("repos ·")} ${theme.cyan("Ctrl+K")} ${theme.muted("switch ·")} ${theme.cyan("Ctrl+P")} ${theme.muted("model ·")} ${theme.primary("/help")}`,
     ];

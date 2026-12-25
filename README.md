@@ -1,3 +1,11 @@
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/exports/keel-icon-512.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/exports/keel-icon-light-512.png" />
+    <img src="assets/brand/exports/keel-icon-512.png" alt="Keel" width="88" height="88" />
+  </picture>
+</p>
+
 # Keel
 
 Event-driven, durable multi-agent control-plane framework with a tonal PC CLI and a native Android **Material 3 Expressive** companion app.
