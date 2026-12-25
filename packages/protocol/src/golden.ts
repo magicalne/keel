@@ -134,6 +134,10 @@ export function buildGoldenVectors(): GoldenVectors {
     cwd: "/workspace/keel",
     status: "idle" as const,
     statusText: "",
+    lastMessagePreview: "On it. Spawned implementation and review workers under mission m-root-1.",
+    lastMessageAt: 1766500002000,
+    unreadCount: 0,
+    diffSummary: "+48 -12",
     createdAt: 1766500000000,
     updatedAt: 1766500005000,
   };
@@ -190,6 +194,7 @@ export function buildGoldenVectors(): GoldenVectors {
     repos: [sampleRepo],
     voiceReady: true,
     voiceTarget: "meta",
+    lastReturnedNote: "Synced from keel / fix-auth: Refresh logic ready",
     activeSessionId: "meta",
     sessions: [sampleSession],
     models: [sampleModel, sampleWorkerModel],

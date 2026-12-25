@@ -34,6 +34,7 @@ data class KeelUiState(
   val machine: String = "LAN",
   val voiceReady: Boolean = false,
   val voiceTarget: String = "meta",
+  val lastReturnedNote: String? = null,
   val workspaceDir: String? = null,
   val repos: List<RepoRecordDto> = emptyList(),
   val activeSessionId: String = "meta",
@@ -72,6 +73,19 @@ data class KeelUiState(
 
   val activeSession: SessionRecordDto?
     get() = sessions.firstOrNull { it.id == activeSessionId }
+
+  val totalUnreadChats: Int
+    get() = sessions
+      .filter { it.id != activeSessionId }
+      .sumOf { (it.unreadCount ?: 0).coerceAtLeast(0) }
+
+  fun repoBotSession(repoId: String): SessionRecordDto? =
+    sessions.firstOrNull { it.id == "bot-$repoId" }
+
+  fun worktreeSessionsForRepo(repoId: String): List<SessionRecordDto> =
+    sessions
+      .filter { it.repoId == repoId && it.id != "meta" && it.id != "bot-$repoId" }
+      .sortedByDescending { it.updatedAt }
 }
 
 /**
@@ -90,6 +104,7 @@ object KeelStateReducer {
       statusText = snapshot.statusText,
       voiceReady = snapshot.voiceReady ?: prev.voiceReady,
       voiceTarget = snapshot.voiceTarget ?: prev.voiceTarget,
+      lastReturnedNote = snapshot.lastReturnedNote,
       workspaceDir = snapshot.workspaceDir ?: prev.workspaceDir,
       repos = snapshot.repos.distinctBy { it.id },
       activeSessionId = snapshot.activeSessionId ?: prev.activeSessionId,

@@ -232,6 +232,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
         return;
       }
       const taskRec = keel.tasks.get(w.taskId);
+      const workerSessionId = `sess-${w.taskId}`;
       sessionManagerRef.current?.registerWorkerSession({
         taskId: w.taskId,
         title: taskRec?.title ?? w.taskId,
@@ -240,6 +241,9 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
         modelId: w.model,
         worktreeBranch: w.workspaceRef?.branch,
         worktreePath: w.workspaceRef?.path,
+        repoId: w.repoId,
+        repoName: w.repoName,
+        prompt: w.prompt,
       });
       const handle = await adapter.spawn({
         taskId: w.taskId,
@@ -248,6 +252,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
         prompt: w.prompt,
         model: w.model,
         onEvent: (ev) => {
+          sessionManagerRef.current?.recordWorkerEvent(workerSessionId, ev);
           if (ev.type === "tool_activity") {
             keel.tasks.transition(w.taskId, "running", {
               lod0Summary: `${ev.phase === "start" ? "running" : "finished"} ${ev.toolName}`,
@@ -297,6 +302,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
         },
       });
       activeHandles.set(w.taskId, { adapter, handleId: handle.handleId });
+      sessionManagerRef.current?.attachWorkerHandle(workerSessionId, adapter, handle.handleId);
     },
   });
 

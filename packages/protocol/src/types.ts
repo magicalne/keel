@@ -93,6 +93,10 @@ export interface SessionRecord {
   status: AgentRunState;
   statusText: string;
   contextPercent?: number;
+  lastMessagePreview?: string;
+  lastMessageAt?: number;
+  unreadCount?: number;
+  diffSummary?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -226,6 +230,7 @@ export interface StateSnapshot {
   repos?: RepoRecord[];
   voiceReady?: boolean;
   voiceTarget?: string;
+  lastReturnedNote?: string;
   activeSessionId?: string;
   sessions?: SessionRecord[];
   models?: ModelInfo[];

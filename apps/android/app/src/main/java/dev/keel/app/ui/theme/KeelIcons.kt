@@ -304,4 +304,51 @@ object KeelIcons {
       }
     }
   }
+
+  val Menu: ImageVector by lazy {
+    strokeIcon("Menu") {
+      path(
+        stroke = SolidColor(Color.White),
+        strokeLineWidth = 2f,
+        strokeLineCap = StrokeCap.Round,
+      ) {
+        moveTo(4f, 7f)
+        horizontalLineTo(20f)
+        moveTo(4f, 12f)
+        horizontalLineTo(16f)
+        moveTo(4f, 17f)
+        horizontalLineTo(20f)
+      }
+    }
+  }
+
+  val ChevronDown: ImageVector by lazy {
+    strokeIcon("ChevronDown") {
+      path(
+        stroke = SolidColor(Color.White),
+        strokeLineWidth = 2f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+      ) {
+        moveTo(6f, 9f)
+        lineTo(12f, 15f)
+        lineTo(18f, 9f)
+      }
+    }
+  }
+
+  val Plus: ImageVector by lazy {
+    strokeIcon("Plus") {
+      path(
+        stroke = SolidColor(Color.White),
+        strokeLineWidth = 2f,
+        strokeLineCap = StrokeCap.Round,
+      ) {
+        moveTo(12f, 5f)
+        verticalLineTo(19f)
+        moveTo(5f, 12f)
+        horizontalLineTo(19f)
+      }
+    }
+  }
 }

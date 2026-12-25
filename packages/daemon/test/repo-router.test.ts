@@ -421,4 +421,116 @@ describe("@keel/daemon hybrid @repo & voice target routing", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("syncRepoBots, worker tree linking, unread counts, live handle steering, and passive return note", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "keel-tree-"));
+    try {
+      const wsDir = join(tmp, "ws");
+      const dataDir = join(tmp, "data");
+      const keelDirPath = join(wsDir, "keel");
+      const apiDirPath = join(wsDir, "api-gateway");
+      makeGitRepo(keelDirPath, "Keel control plane");
+      makeGitRepo(apiDirPath, "API gateway service");
+
+      const registry = new RepoRegistry({ dataDir, workspaceDir: wsDir });
+      const keelRepo = await registry.importRepo(keelDirPath, { activate: true });
+      const apiRepo = await registry.importRepo(apiDirPath, { activate: false });
+
+      const metaCalls: string[] = [];
+      const runtime: DurableRuntime = {
+        open: async () => {},
+        resume: () => {},
+        close: async () => {},
+        watchEvents: () => () => {},
+        submit: async (_sid, input) => {
+          metaCalls.push(input.content);
+          return { submissionId: "s-tree", wait: async () => ({ status: "done" as const }) };
+        },
+        abort: async () => {},
+        signal: async () => ({ status: "delivered" }),
+        configure: async () => {},
+        reset: async () => {},
+        registerBeforeToolHook: () => {},
+      };
+
+      const keel = createKeel({
+        profileId: "personal-ade",
+        sqlitePath: join(dataDir, "keel.sqlite"),
+        runtime,
+      });
+      await keel.start();
+
+      const adapterCalls: Array<{
+        handleId: string;
+        cwd: string;
+        prompt: string;
+        isSend: boolean;
+      }> = [];
+      const fakePi = makeFakeAdapter("pi", adapterCalls);
+      const cfg = {
+        token: "tok",
+        machine: "box",
+        defaultProfile: "personal-ade",
+        defaultAgent: "pi",
+        defaultThinkingLevel: "off" as const,
+        defaultMode: "accept-edits" as const,
+        ttsMuted: false,
+        ttsProvider: "auto",
+      };
+      const sm = new SessionManager({
+        dataDir,
+        keel,
+        hostConfig: cfg,
+        repoRegistry: registry,
+        getAdapter: (k) => (k === "pi" ? fakePi : undefined),
+      });
+
+      // 1. Lazy #main bots exist for every repo with zero spawned handles
+      const listed = sm.list();
+      expect(listed.some((s) => s.id === `bot-${keelRepo.id}`)).toBe(true);
+      expect(listed.some((s) => s.id === `bot-${apiRepo.id}`)).toBe(true);
+      expect(adapterCalls.length).toBe(0);
+
+      // 2. Meta-spawned worktree links to parent repo, persists prompt, and tracks unread off-session
+      const wt = sm.registerWorkerSession({
+        taskId: "t-wt-1",
+        title: "fix-sse-dedupe",
+        agentKind: "pi",
+        cwd: `${keelRepo.path}/.keel-worktrees/fix-sse-dedupe`,
+        worktreeBranch: "fix-sse-dedupe",
+        worktreePath: `${keelRepo.path}/.keel-worktrees/fix-sse-dedupe`,
+        prompt: "Unify activeMessageIds per turn",
+      });
+      expect(wt.repoId).toBe(keelRepo.id);
+      expect(wt.unreadCount).toBe(1);
+      const wtChat = keel.store.listChatEntries("personal-ade", { sessionId: wt.id });
+      expect(wtChat.entries[0]?.text).toBe("Unify activeMessageIds per turn");
+
+      sm.attachWorkerHandle(wt.id, fakePi, "pi-live-1");
+      sm.recordWorkerEvent(wt.id, { type: "final", text: "SSE dedupe tests green." });
+      expect(sm.get(wt.id)?.unreadCount).toBe(2);
+      expect(sm.get(wt.id)?.lastMessagePreview).toContain("SSE dedupe tests green.");
+
+      // 3. Selecting worktree clears unread; follow-up chat steers live handle instead of respawning
+      sm.select(wt.id);
+      expect(sm.get(wt.id)?.unreadCount).toBe(0);
+      await sm.sendMessage(wt.id, "Also add a unit test", "text");
+      expect(adapterCalls.length).toBe(1);
+      expect(adapterCalls[0]?.isSend).toBe(true);
+      expect(adapterCalls[0]?.handleId).toBe("pi-live-1");
+
+      // 4. Returning to Meta captures passive lastReturnedNote and injects it once into Meta's next turn
+      sm.select("meta");
+      const note = sm.getLastReturnedNote();
+      expect(note).toContain("keel / fix-sse-dedupe");
+      await sm.sendMessage("meta", "Summarize progress", "text");
+      expect(metaCalls[0]).toContain("[Recent Direct Chat:");
+      expect(metaCalls[0]).toContain("keel / fix-sse-dedupe");
+      expect(sm.getLastReturnedNote()).toBeUndefined();
+
+      await keel.stop();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

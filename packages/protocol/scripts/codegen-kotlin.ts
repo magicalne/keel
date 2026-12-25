@@ -160,6 +160,10 @@ data class SessionRecordDto(
   val status: String,
   val statusText: String,
   val contextPercent: Int? = null,
+  val lastMessagePreview: String? = null,
+  val lastMessageAt: Long? = null,
+  val unreadCount: Int? = null,
+  val diffSummary: String? = null,
   val createdAt: Long,
   val updatedAt: Long,
 )
@@ -188,6 +192,7 @@ data class StateSnapshotDto(
   val repos: List<RepoRecordDto> = emptyList(),
   val voiceReady: Boolean? = null,
   val voiceTarget: String? = null,
+  val lastReturnedNote: String? = null,
   val activeSessionId: String? = null,
   val sessions: List<SessionRecordDto> = emptyList(),
   val models: List<ModelInfoDto> = emptyList(),

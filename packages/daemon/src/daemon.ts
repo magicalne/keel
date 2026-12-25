@@ -237,6 +237,9 @@ export class KeelDaemon {
         : {}),
       voiceReady: this.opts.voice?.ready() ?? false,
       voiceTarget: this.voiceTarget,
+      ...(this.opts.sessionManager?.getLastReturnedNote()
+        ? { lastReturnedNote: this.opts.sessionManager.getLastReturnedNote() }
+        : {}),
       activeSessionId,
       ...(this.opts.sessionManager ? { sessions: this.opts.sessionManager.list() } : {}),
       ...(this.opts.modelCatalog
@@ -277,6 +280,12 @@ export class KeelDaemon {
       }
     }
     if (event.type === "chat_final" && event.entry.role === "assistant") {
+      if (event.entry.sessionId === "meta") {
+        this.opts.sessionManager?.recordSessionActivity("meta", {
+          preview: event.entry.text,
+          unreadDelta: 1,
+        });
+      }
       this.speakDirect(event.entry.text, event.entry.id);
     }
   }
@@ -676,6 +685,11 @@ export class KeelDaemon {
           this.opts.repoRegistry?.getWorkspaceDir() ??
           process.cwd();
         const diff = await getStructuredDiff(cwd);
+        const totalAdded = diff.files.reduce((sum, f) => sum + f.added, 0);
+        const totalRemoved = diff.files.reduce((sum, f) => sum + f.removed, 0);
+        this.opts.sessionManager?.recordSessionActivity(sessionId, {
+          diffSummary: totalAdded || totalRemoved ? `+${totalAdded} -${totalRemoved}` : "clean",
+        });
         this.sendEvent(ws, {
           type: "diff_result",
           sessionId,

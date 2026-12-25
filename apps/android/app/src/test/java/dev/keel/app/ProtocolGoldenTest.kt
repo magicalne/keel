@@ -46,8 +46,15 @@ class ProtocolGoldenTest {
     assertEquals("keel", s1.activeRepo?.name)
     assertEquals(listOf("kiel"), s1.repos.first().aliases)
     assertEquals("meta", s1.voiceTarget)
+    assertEquals("Synced from keel / fix-auth: Refresh logic ready", s1.lastReturnedNote)
     assertEquals("meta", s1.activeSessionId)
     assertEquals(1, s1.sessions.size)
+    assertEquals(
+      "On it. Spawned implementation and review workers under mission m-root-1.",
+      s1.sessions.first().lastMessagePreview,
+    )
+    assertEquals("+48 -12", s1.sessions.first().diffSummary)
+    assertEquals(0, s1.sessions.first().unreadCount)
     assertTrue(s1.models.isNotEmpty())
     assertTrue(s1.agents.isNotEmpty())
 
@@ -70,6 +77,37 @@ class ProtocolGoldenTest {
     val updatedSnap = helloOk.snapshot.copy(voiceTarget = "repo-keel-1")
     val s2 = KeelStateReducer.reduce(pinned, ServerProjectionEventDto.StateSnapshotEvent(snapshot = updatedSnap))
     assertEquals("repo-keel-1", s2.voiceTarget)
+  }
+
+  @Test
+  fun uiStateGroupsWorktreesAndCountsUnreadExcludingActive() {
+    val raw = javaClass.classLoader!!.getResource("golden/vectors.json")!!.readText()
+    val decoded = json.decodeFromString<GoldenVectorsDto>(raw)
+    val helloOk = decoded.serverEvents.first { it is ServerProjectionEventDto.HelloOk } as ServerProjectionEventDto.HelloOk
+    val base = KeelStateReducer.reduce(KeelUiState(), helloOk).sessions.first()
+    val mainBot = base.copy(id = "bot-repo-keel-1", title = "@keel", unreadCount = 2)
+    val wt1 = base.copy(
+      id = "sess-wt-1",
+      title = "fix-sse",
+      worktreeBranch = "fix-sse",
+      unreadCount = 3,
+      updatedAt = 200L,
+    )
+    val wt2 = base.copy(
+      id = "sess-wt-2",
+      title = "brand-icon",
+      worktreeBranch = "brand-icon",
+      unreadCount = 1,
+      updatedAt = 100L,
+    )
+    val ui = KeelUiState(
+      activeSessionId = "bot-repo-keel-1",
+      sessions = listOf(base, mainBot, wt2, wt1),
+    )
+    // Active session (bot-repo-keel-1) is excluded from totalUnreadChats: 0 + 3 + 1 = 4.
+    assertEquals(4, ui.totalUnreadChats)
+    assertEquals("bot-repo-keel-1", ui.repoBotSession("repo-keel-1")?.id)
+    assertEquals(listOf("sess-wt-1", "sess-wt-2"), ui.worktreeSessionsForRepo("repo-keel-1").map { it.id })
   }
 
   @Test

@@ -13,6 +13,7 @@ import { basename, join } from "node:path";
 import { AgyAgentAdapter } from "@keel/adapter-agy";
 import { PiAgentAdapter } from "@keel/adapter-pi";
 import {
+  type AdapterEvent,
   type AgentAdapter,
   type KeelInstance,
   type WorkspaceRef,
@@ -56,18 +57,37 @@ function slugify(raw: string): string {
   );
 }
 
+function summarizePreview(raw: string, max = 110): string {
+  const flat = raw.replace(/\s+/g, " ").trim();
+  if (!flat) return "";
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+function sessionDisplayLabel(rec: SessionRecord): string {
+  if (rec.id === "meta") return "Meta";
+  if (rec.worktreeBranch) return `${rec.repoName ?? "repo"} / ${rec.worktreeBranch}`;
+  if (rec.id.startsWith("bot-") && rec.repoName) return `${rec.repoName} (#main)`;
+  return rec.title;
+}
+
 export class SessionManager {
   private readonly storePath: string;
   private activeSessionId = "meta";
   private sessions = new Map<string, SessionRecord>();
   private readonly handles = new Map<string, { adapter: AgentAdapter; handleId: string }>();
   private readonly streamBuffers = new Map<string, { id: string; text: string }>();
+  private readonly lastDirectActivity = new Map<
+    string,
+    { label: string; summary: string; ts: number }
+  >();
+  private lastReturnedNote?: string;
 
   constructor(private readonly opts: SessionManagerOptions) {
     mkdirSync(opts.dataDir, { recursive: true });
     this.storePath = join(opts.dataDir, "sessions.json");
     this.load();
     this.ensureMetaSession();
+    this.syncRepoBots();
   }
 
   private defaultCwd(): string {
@@ -233,13 +253,24 @@ export class SessionManager {
 
   list(): SessionRecord[] {
     this.ensureMetaSession();
+    this.syncRepoBots();
     return [...this.sessions.values()]
       .sort((a, b) => {
         if (a.id === "meta") return -1;
         if (b.id === "meta") return 1;
         return b.updatedAt - a.updatedAt;
       })
-      .map((s) => ({ ...s }));
+      .map((s) => ({ ...s, unreadCount: s.unreadCount ?? 0 }));
+  }
+
+  getLastReturnedNote(): string | undefined {
+    return this.lastReturnedNote;
+  }
+
+  consumeLastReturnedNote(): string | undefined {
+    const note = this.lastReturnedNote;
+    this.lastReturnedNote = undefined;
+    return note;
   }
 
   select(sessionId: string): SessionRecord {
@@ -247,11 +278,79 @@ export class SessionManager {
     if (!target) {
       throw new Error(`Session not found: ${sessionId}`);
     }
+    const prevId = this.activeSessionId;
     this.activeSessionId = sessionId;
+    target.unreadCount = 0;
     target.updatedAt = Date.now();
+    if (prevId !== "meta" && sessionId === "meta") {
+      const act = this.lastDirectActivity.get(prevId);
+      if (act) {
+        this.lastReturnedNote = summarizePreview(`Synced from ${act.label}: ${act.summary}`, 140);
+      }
+    }
     this.save();
     this.emitChange();
     return { ...target };
+  }
+
+  syncRepoBots(): void {
+    const repos = this.opts.repoRegistry?.list();
+    if (!repos) return;
+    const validIds = new Set(repos.map((r) => this.repoBotSessionId(r.id)));
+    let dirty = false;
+
+    for (const repo of repos) {
+      const id = this.repoBotSessionId(repo.id);
+      const existing = this.sessions.get(id);
+      if (existing) {
+        if (
+          existing.cwd !== repo.path ||
+          existing.repoName !== repo.name ||
+          existing.title !== `@${repo.name}`
+        ) {
+          existing.cwd = repo.path;
+          existing.repoName = repo.name;
+          existing.title = `@${repo.name}`;
+          existing.updatedAt = Date.now();
+          dirty = true;
+        }
+        continue;
+      }
+      const now = Date.now();
+      const agentKind = this.opts.hostConfig.defaultAgent ?? "pi";
+      this.sessions.set(id, {
+        id,
+        title: `@${repo.name}`,
+        agentKind,
+        modelId: this.defaultModelForAgent(agentKind),
+        thinkingLevel: this.opts.hostConfig.defaultThinkingLevel ?? "off",
+        mode: this.opts.hostConfig.defaultMode ?? "accept-edits",
+        repoId: repo.id,
+        repoName: repo.name,
+        cwd: repo.path,
+        status: "idle",
+        statusText: "",
+        unreadCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+      dirty = true;
+    }
+
+    for (const [id, rec] of this.sessions.entries()) {
+      if (
+        id.startsWith("bot-") &&
+        !validIds.has(id) &&
+        id !== this.activeSessionId &&
+        !this.handles.has(id)
+      ) {
+        this.sessions.delete(id);
+        this.lastDirectActivity.delete(id);
+        dirty = true;
+      }
+    }
+
+    if (dirty) this.save();
   }
 
   syncActiveRepo(): void {
@@ -260,7 +359,137 @@ export class SessionManager {
     meta.repoId = activeRepo?.id;
     meta.repoName = activeRepo?.name;
     meta.cwd = this.defaultCwd();
+    this.syncRepoBots();
     this.save();
+  }
+
+  recordSessionActivity(
+    sessionId: string,
+    patch: { preview?: string; unreadDelta?: number; diffSummary?: string },
+  ): void {
+    const rec = this.sessions.get(sessionId);
+    if (!rec) return;
+    let dirty = false;
+    const now = Date.now();
+    if (patch.preview !== undefined) {
+      const cleaned = summarizePreview(patch.preview);
+      if (cleaned) {
+        rec.lastMessagePreview = cleaned;
+        rec.lastMessageAt = now;
+        dirty = true;
+      }
+    }
+    if (patch.diffSummary !== undefined) {
+      rec.diffSummary = patch.diffSummary;
+      dirty = true;
+    }
+    if (patch.unreadDelta && sessionId !== this.activeSessionId) {
+      rec.unreadCount = Math.max(0, (rec.unreadCount ?? 0) + patch.unreadDelta);
+      dirty = true;
+    }
+    if (dirty) {
+      rec.updatedAt = now;
+      this.save();
+      this.emitChange();
+    }
+  }
+
+  attachWorkerHandle(sessionId: string, adapter: AgentAdapter, handleId: string): void {
+    this.handles.set(sessionId, { adapter, handleId });
+  }
+
+  recordWorkerEvent(sessionId: string, ev: AdapterEvent): void {
+    const rec = this.sessions.get(sessionId);
+    if (!rec) return;
+    if (ev.type === "text_delta") {
+      let buf = this.streamBuffers.get(sessionId);
+      if (!buf) {
+        buf = { id: `a-${randomUUID().slice(0, 8)}`, text: "" };
+        this.streamBuffers.set(sessionId, buf);
+      }
+      buf.text += ev.delta;
+      this.opts.keel.projections.publish({
+        type: "chat_delta",
+        id: buf.id,
+        delta: ev.delta,
+        role: "assistant",
+        agentId: rec.agentKind,
+        sessionId,
+      });
+    } else if (ev.type === "tool_activity") {
+      this.setStatus(
+        sessionId,
+        "working",
+        `${ev.phase === "start" ? "running" : "finished"} ${ev.toolName}`,
+      );
+      if (rec.taskId) {
+        this.opts.keel.tasks.transition(rec.taskId, "running", {
+          lod0Summary: `${ev.phase === "start" ? "running" : "finished"} ${ev.toolName}`,
+        });
+      }
+    } else if (ev.type === "final") {
+      const buf = this.streamBuffers.get(sessionId);
+      const finalText = ev.text || buf?.text || "(done)";
+      const now = Date.now();
+      const entry: ChatEntry = {
+        id: buf?.id ?? `a-${randomUUID().slice(0, 8)}`,
+        sessionId,
+        role: "assistant",
+        text: finalText,
+        source: "text",
+        ts: now,
+        agentId: rec.agentKind,
+        agentColor: rec.agentKind === "pi" ? "#38BDF8" : "#E8965A",
+        status: "final",
+      };
+      this.streamBuffers.delete(sessionId);
+      const preview = summarizePreview(finalText);
+      rec.lastMessagePreview = preview;
+      rec.lastMessageAt = now;
+      if (sessionId !== this.activeSessionId) {
+        rec.unreadCount = (rec.unreadCount ?? 0) + 1;
+      }
+      if (sessionId !== "meta") {
+        this.lastDirectActivity.set(sessionId, {
+          label: sessionDisplayLabel(rec),
+          summary: preview || "updated",
+          ts: now,
+        });
+      }
+      persistAndProjectChat(
+        this.opts.keel.store,
+        this.opts.keel.projections,
+        this.opts.keel.profileId,
+        entry,
+      );
+      this.setStatus(sessionId, "idle", "");
+      this.save();
+    } else if (ev.type === "error") {
+      this.streamBuffers.delete(sessionId);
+      const now = Date.now();
+      rec.lastMessagePreview = summarizePreview(`Error: ${ev.message}`);
+      rec.lastMessageAt = now;
+      if (sessionId !== this.activeSessionId) {
+        rec.unreadCount = (rec.unreadCount ?? 0) + 1;
+      }
+      this.setStatus(sessionId, "error", ev.message.slice(0, 120));
+      const errEntry: ChatEntry = {
+        id: `sys-err-${randomUUID().slice(0, 8)}`,
+        sessionId,
+        role: "system",
+        text: `Agent error: ${ev.message}`,
+        source: "text",
+        ts: now,
+        status: "error",
+      };
+      persistAndProjectChat(
+        this.opts.keel.store,
+        this.opts.keel.projections,
+        this.opts.keel.profileId,
+        errEntry,
+      );
+      this.save();
+    }
   }
 
   registerWorkerSession(opts: {
@@ -273,11 +502,31 @@ export class SessionManager {
     worktreePath?: string;
     repoId?: string;
     repoName?: string;
+    prompt?: string;
   }): SessionRecord {
     const id = `sess-${opts.taskId}`;
     const existing = this.sessions.get(id);
     if (existing) return { ...existing };
+
+    let repoId = opts.repoId;
+    let repoName = opts.repoName;
+    if (!repoId && this.opts.repoRegistry) {
+      const repos = this.opts.repoRegistry.list();
+      const matched =
+        repos.find(
+          (r) =>
+            opts.cwd === r.path ||
+            opts.cwd.startsWith(`${r.path}/`) ||
+            opts.worktreePath?.startsWith(`${r.path}/`),
+        ) ?? this.opts.repoRegistry.getActive();
+      if (matched) {
+        repoId = matched.id;
+        repoName = matched.name;
+      }
+    }
+
     const now = Date.now();
+    const preview = opts.prompt ? summarizePreview(opts.prompt) : "spawned";
     const rec: SessionRecord = {
       id,
       title: opts.title,
@@ -285,18 +534,43 @@ export class SessionManager {
       modelId: opts.modelId ?? this.defaultModelForAgent(opts.agentKind),
       thinkingLevel: this.opts.hostConfig.defaultThinkingLevel ?? "off",
       mode: this.opts.hostConfig.defaultMode ?? "accept-edits",
-      ...(opts.repoId ? { repoId: opts.repoId } : {}),
-      ...(opts.repoName ? { repoName: opts.repoName } : {}),
+      ...(repoId ? { repoId } : {}),
+      ...(repoName ? { repoName } : {}),
       cwd: opts.cwd,
       ...(opts.worktreeBranch ? { worktreeBranch: opts.worktreeBranch } : {}),
       ...(opts.worktreePath ? { worktreePath: opts.worktreePath } : {}),
       taskId: opts.taskId,
       status: "running" as AgentRunState,
       statusText: "spawned",
+      lastMessagePreview: preview,
+      lastMessageAt: now,
+      unreadCount: id === this.activeSessionId ? 0 : 1,
       createdAt: now,
       updatedAt: now,
     };
     this.sessions.set(id, rec);
+    if (opts.prompt?.trim()) {
+      const promptEntry: ChatEntry = {
+        id: `u-task-${opts.taskId}`,
+        sessionId: id,
+        role: "user",
+        text: opts.prompt.trim(),
+        source: "text",
+        ts: now,
+        status: "final",
+      };
+      persistAndProjectChat(
+        this.opts.keel.store,
+        this.opts.keel.projections,
+        this.opts.keel.profileId,
+        promptEntry,
+      );
+      this.lastDirectActivity.set(id, {
+        label: sessionDisplayLabel(rec),
+        summary: preview,
+        ts: now,
+      });
+    }
     this.save();
     this.emitChange();
     return { ...rec };
@@ -404,7 +678,18 @@ export class SessionManager {
     opts?: { extraContext?: string; promptPrefix?: string },
   ): Promise<void> {
     if (sessionId === "meta") {
-      await this.opts.keel.submitUserMessage(text, source, opts?.extraContext);
+      const ret = this.consumeLastReturnedNote();
+      const extraParts = [
+        ret ? `[Recent Direct Chat: ${ret}]` : "",
+        opts?.extraContext?.trim() ?? "",
+      ].filter(Boolean);
+      const mergedExtra = extraParts.length > 0 ? extraParts.join("\n") : undefined;
+      const meta = this.ensureMetaSession();
+      meta.lastMessagePreview = summarizePreview(text);
+      meta.lastMessageAt = Date.now();
+      meta.updatedAt = Date.now();
+      this.save();
+      await this.opts.keel.submitUserMessage(text, source, mergedExtra);
       return;
     }
     const rec = this.sessions.get(sessionId);
@@ -412,13 +697,24 @@ export class SessionManager {
       throw new Error(`Session not found: ${sessionId}`);
     }
 
+    const now = Date.now();
+    rec.lastMessagePreview = summarizePreview(text);
+    rec.lastMessageAt = now;
+    rec.updatedAt = now;
+    this.lastDirectActivity.set(sessionId, {
+      label: sessionDisplayLabel(rec),
+      summary: summarizePreview(text),
+      ts: now,
+    });
+    this.save();
+
     const userEntry: ChatEntry = {
       id: `u-${randomUUID().slice(0, 8)}`,
       sessionId,
       role: "user",
       text,
       source,
-      ts: Date.now(),
+      ts: now,
       status: "final",
     };
     persistAndProjectChat(
@@ -455,75 +751,7 @@ export class SessionManager {
       prompt: agentPrompt,
       model: modelArg,
       mode: rec.mode === "plan" ? "plan" : "accept-edits",
-      onEvent: (ev) => {
-        if (ev.type === "text_delta") {
-          let buf = this.streamBuffers.get(sessionId);
-          if (!buf) {
-            buf = { id: `a-${randomUUID().slice(0, 8)}`, text: "" };
-            this.streamBuffers.set(sessionId, buf);
-          }
-          buf.text += ev.delta;
-          this.opts.keel.projections.publish({
-            type: "chat_delta",
-            id: buf.id,
-            delta: ev.delta,
-            role: "assistant",
-            agentId: rec.agentKind,
-            sessionId,
-          });
-        } else if (ev.type === "tool_activity") {
-          this.setStatus(
-            sessionId,
-            "working",
-            `${ev.phase === "start" ? "running" : "finished"} ${ev.toolName}`,
-          );
-          if (rec.taskId) {
-            this.opts.keel.tasks.transition(rec.taskId, "running", {
-              lod0Summary: `${ev.phase === "start" ? "running" : "finished"} ${ev.toolName}`,
-            });
-          }
-        } else if (ev.type === "final") {
-          const buf = this.streamBuffers.get(sessionId);
-          const finalText = ev.text || buf?.text || "(done)";
-          const entry: ChatEntry = {
-            id: buf?.id ?? `a-${randomUUID().slice(0, 8)}`,
-            sessionId,
-            role: "assistant",
-            text: finalText,
-            source: "text",
-            ts: Date.now(),
-            agentId: rec.agentKind,
-            agentColor: rec.agentKind === "pi" ? "#38BDF8" : "#E8965A",
-            status: "final",
-          };
-          this.streamBuffers.delete(sessionId);
-          persistAndProjectChat(
-            this.opts.keel.store,
-            this.opts.keel.projections,
-            this.opts.keel.profileId,
-            entry,
-          );
-          this.setStatus(sessionId, "idle", "");
-        } else if (ev.type === "error") {
-          this.streamBuffers.delete(sessionId);
-          this.setStatus(sessionId, "error", ev.message.slice(0, 120));
-          const errEntry: ChatEntry = {
-            id: `sys-err-${randomUUID().slice(0, 8)}`,
-            sessionId,
-            role: "system",
-            text: `Agent error: ${ev.message}`,
-            source: "text",
-            ts: Date.now(),
-            status: "error",
-          };
-          persistAndProjectChat(
-            this.opts.keel.store,
-            this.opts.keel.projections,
-            this.opts.keel.profileId,
-            errEntry,
-          );
-        }
-      },
+      onEvent: (ev) => this.recordWorkerEvent(sessionId, ev),
       onApprovalRequest: async (req) => {
         const apr = this.opts.keel.approvals.request({
           profileId: this.opts.keel.profileId,

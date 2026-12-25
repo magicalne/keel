@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -27,7 +28,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +62,7 @@ import dev.keel.app.data.KeelNotifier
 import dev.keel.app.data.PairLinkParser
 import dev.keel.app.data.SavedConnection
 import dev.keel.app.protocol.ClientCommandDto
+import dev.keel.app.ui.components.ChatTreeDrawer
 import dev.keel.app.ui.components.KeelFloatingDock
 import dev.keel.app.ui.components.KeelTab
 import dev.keel.app.ui.components.KeelTopBar
@@ -72,6 +78,7 @@ import dev.keel.app.ui.screens.TalkScreen
 import dev.keel.app.ui.theme.KeelTheme
 import dev.keel.app.ui.theme.isDarkTheme
 import dev.keel.app.voice.VoiceController
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -114,6 +121,51 @@ private fun KeelAppRoot(store: ConnectionsStore) {
   var voiceStageOpen by remember { mutableStateOf(voiceController.ui.value.active) }
   var pairError by remember { mutableStateOf<String?>(null) }
   var draft by remember { mutableStateOf("") }
+  var chatBackStack by remember { mutableStateOf(listOf("meta")) }
+  val drawerState = rememberDrawerState(DrawerValue.Closed)
+  val scope = rememberCoroutineScope()
+
+  val openChatSession: (String, Boolean) -> Unit = { sid, resetToMeta ->
+    chatBackStack = when {
+      resetToMeta || sid == "meta" -> listOf("meta")
+      chatBackStack.lastOrNull() == sid -> chatBackStack
+      else -> chatBackStack + sid
+    }
+    client.send(ClientCommandDto.SessionSelect(sessionId = sid))
+    activeTab = KeelTab.TALK
+  }
+
+  val popChatBack: () -> Unit = {
+    if (chatBackStack.size > 1) {
+      val nextStack = chatBackStack.dropLast(1)
+      chatBackStack = nextStack
+      client.send(ClientCommandDto.SessionSelect(sessionId = nextStack.last()))
+    } else if (state.activeSessionId != "meta") {
+      chatBackStack = listOf("meta")
+      client.send(ClientCommandDto.SessionSelect(sessionId = "meta"))
+    }
+  }
+
+  LaunchedEffect(state.activeSessionId) {
+    val sid = state.activeSessionId
+    if (sid == "meta") {
+      if (chatBackStack.lastOrNull() != "meta") chatBackStack = listOf("meta")
+    } else if (chatBackStack.lastOrNull() != sid) {
+      chatBackStack = chatBackStack + sid
+    }
+  }
+
+  BackHandler(
+    enabled = route == AppRoute.HOME &&
+      !voiceStageOpen &&
+      (drawerState.isOpen || (activeTab == KeelTab.TALK && state.activeSessionId != "meta")),
+  ) {
+    if (drawerState.isOpen) {
+      scope.launch { drawerState.close() }
+    } else {
+      popChatBack()
+    }
+  }
 
   LaunchedEffect(voiceState.active) {
     if (voiceState.active) voiceStageOpen = true
@@ -321,26 +373,56 @@ private fun KeelAppRoot(store: ConnectionsStore) {
             }
           }
 
-          AppRoute.HOME -> Box(modifier = Modifier.fillMaxSize()) {
+          AppRoute.HOME -> ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = route == AppRoute.HOME && activeTab == KeelTab.TALK && !voiceStageOpen,
+            drawerContent = {
+              ChatTreeDrawer(
+                state = state,
+                onSelectSession = { sid -> openChatSession(sid, sid == "meta") },
+                onOpenRepoMain = { repo ->
+                  client.send(ClientCommandDto.RepoOpen(idOrPath = repo.id))
+                  openChatSession("bot-${repo.id}", false)
+                },
+                onCreateWorktree = { repoId, branchName ->
+                  client.send(
+                    ClientCommandDto.SessionCreate(
+                      agentKind = state.defaultAgent,
+                      repoIdOrPath = repoId,
+                      title = branchName,
+                      useWorktree = true,
+                      worktreeName = branchName,
+                    ),
+                  )
+                  activeTab = KeelTab.TALK
+                },
+                onOpenWorkspaceSheet = { showWorkspaceSheet = true },
+                onClose = { scope.launch { drawerState.close() } },
+              )
+            },
+          ) {
+            Box(modifier = Modifier.fillMaxSize()) {
             Column(
               modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
             ) {
-              KeelTopBar(
-                title = when (activeTab) {
-                  KeelTab.NOW -> "Keel"
-                  KeelTab.TALK -> "Talk"
-                  KeelTab.FEED -> "Feed"
-                },
-                subtitle = state.activeRepo?.let { r ->
-                  if (r.branch != null) "${r.name} · ${r.branch}" else r.name
-                } ?: state.activeSession?.title,
-                machineName = state.machine,
-                linkStatus = state.linkStatus,
-                onOpenSettings = { showSettings = true },
-                onOpenWorkspace = { showWorkspaceSheet = true },
-              )
+              if (activeTab != KeelTab.TALK) {
+                KeelTopBar(
+                  title = when (activeTab) {
+                    KeelTab.NOW -> "Keel"
+                    KeelTab.TALK -> "Talk"
+                    KeelTab.FEED -> "Feed"
+                  },
+                  subtitle = state.activeRepo?.let { r ->
+                    if (r.branch != null) "${r.name} · ${r.branch}" else r.name
+                  } ?: state.activeSession?.title,
+                  machineName = state.machine,
+                  linkStatus = state.linkStatus,
+                  onOpenSettings = { showSettings = true },
+                  onOpenWorkspace = { showWorkspaceSheet = true },
+                )
+              }
 
               AnimatedContent(
                 targetState = activeTab,
@@ -363,7 +445,22 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                   KeelTab.TALK -> TalkScreen(
                     state = state,
                     onOpenMission = { rootId -> openMission(rootId, null) },
-                    onOpenSessions = { showWorkspaceSheet = true },
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onSelectSession = { sid -> openChatSession(sid, sid == "meta") },
+                    onGoMeta = { openChatSession("meta", true) },
+                    onNavigateBack = { popChatBack() },
+                    onCreateWorktree = { repoId, branchName ->
+                      client.send(
+                        ClientCommandDto.SessionCreate(
+                          agentKind = state.defaultAgent,
+                          repoIdOrPath = repoId,
+                          title = branchName,
+                          useWorktree = true,
+                          worktreeName = branchName,
+                        ),
+                      )
+                    },
+                    onOpenSettings = { showSettings = true },
                     onOpenModelConfig = { showModelSheet = true },
                     onOpenReview = {
                       val rootId = state.tasks.values.firstOrNull { it.id == state.activeSession?.taskId }?.rootTaskId
@@ -464,6 +561,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             )
+            }
           }
         }
       }

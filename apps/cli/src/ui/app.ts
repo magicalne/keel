@@ -118,6 +118,7 @@ interface CliState {
   machine: string;
   connected: boolean;
   voiceReady: boolean;
+  lastReturnedNote?: string;
   ttsMuted: boolean;
   ttsProvider: string;
   workspaceDir: string;
@@ -169,6 +170,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
   let activeOverlay: OverlayHandle | undefined;
   let lastSessionId = "";
   let lastAutocompleteCwd = "";
+  const sessionBackStack: string[] = ["meta"];
 
   const transcript = new Container();
   const approvalBanner = new Text("", 1, 0);
@@ -303,6 +305,107 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     transcript.addChild(new Text(lines.join("\n"), 1, 1));
   };
 
+  const sessionLineageLabel = (s?: SessionRecord): string => {
+    if (!s || s.id === "meta") return "◆ Meta";
+    const repoPart = s.repoName ?? "repo";
+    if (s.worktreeBranch) return `Meta › ${repoPart} › ↳ ${s.worktreeBranch}`;
+    if (s.id.startsWith("bot-")) return `Meta › ${repoPart} (#main)`;
+    return `Meta › ${s.title}`;
+  };
+
+  const selectSession = (sessionId: string, mode: "push" | "pop" | "meta" = "push"): void => {
+    if (mode === "meta" || sessionId === "meta") {
+      sessionBackStack.length = 0;
+      sessionBackStack.push("meta");
+    } else if (mode === "push") {
+      if (sessionBackStack.at(-1) !== sessionId) {
+        sessionBackStack.push(sessionId);
+      }
+    }
+    send({ type: "session_select", sessionId });
+  };
+
+  const popSessionBack = (): void => {
+    if (sessionBackStack.length > 1) {
+      sessionBackStack.pop();
+      const target = sessionBackStack.at(-1) ?? "meta";
+      send({ type: "session_select", sessionId: target });
+    } else if (state.activeSessionId !== "meta") {
+      selectSession("meta", "meta");
+    } else {
+      state.notice = "Already in Meta";
+      updateChrome();
+      tui.requestRender();
+    }
+  };
+
+  const treeOrderedSessions = (): SessionRecord[] => {
+    const out: SessionRecord[] = [];
+    const seen = new Set<string>();
+    const push = (s?: SessionRecord) => {
+      if (!s || seen.has(s.id)) return;
+      seen.add(s.id);
+      out.push(s);
+    };
+    push(state.sessions.find((s) => s.id === "meta"));
+    const sortedRepos = [...state.repos].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+    );
+    for (const r of sortedRepos) {
+      push(state.sessions.find((s) => s.id === `bot-${r.id}`));
+      for (const s of state.sessions) {
+        if (s.repoId === r.id && s.id !== "meta" && s.id !== `bot-${r.id}`) {
+          push(s);
+        }
+      }
+    }
+    for (const s of state.sessions) push(s);
+    return out;
+  };
+
+  const cutIntoSession = (query?: string): void => {
+    const q = query?.trim().toLowerCase();
+    const candidates = state.sessions.filter((s) => s.id !== "meta");
+    if (!q) {
+      const runningOrUnreadWt = candidates.find(
+        (s) =>
+          Boolean(s.worktreeBranch) &&
+          ((s.unreadCount ?? 0) > 0 ||
+            s.status === "working" ||
+            s.status === "thinking" ||
+            s.status === "dispatching" ||
+            s.status === "waiting_approval"),
+      );
+      const anyWt = candidates.find((s) => Boolean(s.worktreeBranch));
+      const activeRepoObj = activeRepo();
+      const activeBot = activeRepoObj
+        ? candidates.find((s) => s.id === `bot-${activeRepoObj.id}`)
+        : undefined;
+      const pick = runningOrUnreadWt ?? anyWt ?? activeBot ?? candidates[0];
+      if (pick) selectSession(pick.id, "push");
+      else openSwitchPicker();
+      return;
+    }
+    const exactRepo = state.repos.find((r) => r.name.toLowerCase() === q || r.id === q);
+    if (exactRepo) {
+      const bot = state.sessions.find((s) => s.id === `bot-${exactRepo.id}`);
+      if (bot) {
+        selectSession(bot.id, "push");
+        return;
+      }
+    }
+    const hit =
+      candidates.find((s) => s.worktreeBranch?.toLowerCase() === q || s.id === q) ??
+      candidates.find((s) =>
+        `${s.repoName ?? ""} ${s.worktreeBranch ?? ""} ${s.title}`.toLowerCase().includes(q),
+      );
+    if (hit) {
+      selectSession(hit.id, "push");
+    } else {
+      addError(`No chat or worktree matching '${query}'.`);
+    }
+  };
+
   const renderSnapshotTranscript = (snap: StateSnapshot, forceDivider = false): void => {
     const changedSession = lastSessionId !== "" && lastSessionId !== state.activeSessionId;
     const savedStream =
@@ -316,10 +419,13 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     clearStreaming(false);
     if (changedSession || forceDivider) {
       const s = activeSession();
-      const label = s
-        ? `${s.title} (${s.agentKind} · ${formatSessionModel(s)})`
-        : state.activeSessionId;
-      transcript.addChild(new Text(theme.border(`─── Reloaded → ${label} ───`), 1, 0));
+      const dividerLabel =
+        state.activeSessionId === "meta" && snap.lastReturnedNote
+          ? `Returned to Meta · ${snap.lastReturnedNote}`
+          : s
+            ? `Cut into ${sessionLineageLabel(s)} (${s.agentKind} · ${formatSessionModel(s)})`
+            : state.activeSessionId;
+      transcript.addChild(new Text(theme.border(`─── ${dividerLabel} ───`), 1, 0));
     }
     lastSessionId = state.activeSessionId;
 
@@ -383,8 +489,15 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     const sess = activeSession();
     const repo = activeRepo();
     const cols = process.stdout.columns || Number(process.env.COLUMNS) || 80;
+    const totalUnread = state.sessions
+      .filter((s) => s.id !== state.activeSessionId)
+      .reduce((acc, s) => acc + Math.max(0, s.unreadCount ?? 0), 0);
+    const wtCount = state.sessions.filter((s) => Boolean(s.worktreeBranch)).length;
+    const diffPart = sess?.diffSummary ? ` ${sess.diffSummary}` : "";
     const leftParts = [
-      sess ? `${sess.title} · ${sess.agentKind}` : state.defaultAgent,
+      sess?.id === "meta"
+        ? `◆ Meta · ${sess.agentKind}`
+        : `${sessionLineageLabel(sess)}${diffPart} · ${sess?.agentKind ?? state.defaultAgent}`,
       formatSessionModel(sess),
       sess?.thinkingLevel ?? state.defaultThinkingLevel,
       sess?.mode ?? state.defaultMode,
@@ -392,10 +505,20 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     const repoPart = repo
       ? `${repo.name}${repo.branch ? `:${repo.branch}` : ""}`
       : basename(state.workspaceDir);
+    const metaCounts =
+      state.activeSessionId === "meta" && (wtCount > 0 || totalUnread > 0)
+        ? ` (${wtCount}wt${totalUnread > 0 ? ` · ${totalUnread}●` : ""})`
+        : "";
+    const navHint =
+      state.activeSessionId === "meta"
+        ? totalUnread > 0
+          ? `Ctrl+K tree(${totalUnread})`
+          : "Ctrl+K tree"
+        : "Ctrl+B back · Ctrl+K tree";
     const voicePart = state.voiceReady ? (state.ttsMuted ? "voice:muted" : "voice:on") : "";
     const connPart = state.connected ? state.machine : "reconnecting…";
     const noticePart = state.notice ? ` · ${state.notice}` : "";
-    const line = [leftParts.join(" · "), repoPart, voicePart, connPart]
+    const line = [leftParts.join(" · "), `${repoPart}${metaCounts}`, navHint, voicePart, connPart]
       .filter(Boolean)
       .join("  │  ");
     statusBar.setText(
@@ -410,16 +533,56 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     },
     {
       name: "switch",
-      description: "Reload chat UI onto another session / agent",
+      description: "Open chat & worktree tree switcher (Ctrl+K)",
       argumentHint: "<session>",
       getArgumentCompletions: (prefix): AutocompleteItem[] =>
-        state.sessions
-          .filter((s) => `${s.id} ${s.title}`.toLowerCase().includes(prefix.toLowerCase()))
+        treeOrderedSessions()
+          .filter((s) =>
+            `${s.id} ${s.repoName ?? ""} ${s.worktreeBranch ?? ""} ${s.title}`
+              .toLowerCase()
+              .includes(prefix.toLowerCase()),
+          )
           .map((s) => ({
             value: s.id,
-            label: s.title,
+            label: sessionLineageLabel(s),
             description: `${s.agentKind} · ${s.modelId}`,
           })),
+    },
+    {
+      name: "chats",
+      description: "Alias for /switch (Orca chat & worktree tree)",
+    },
+    {
+      name: "back",
+      description: "Pop back to previous chat / Meta (Ctrl+B)",
+    },
+    {
+      name: "in",
+      description: "Cut into a repo #main or worktree chat (Ctrl+G)",
+      argumentHint: "[repo-or-branch]",
+      getArgumentCompletions: (prefix): AutocompleteItem[] => {
+        const needle = prefix.toLowerCase();
+        return state.sessions
+          .filter((s) => s.id !== "meta")
+          .filter((s) =>
+            `${s.repoName ?? ""} ${s.worktreeBranch ?? ""} ${s.title}`
+              .toLowerCase()
+              .includes(needle),
+          )
+          .map((s) => ({
+            value: s.worktreeBranch ?? s.repoName ?? s.title,
+            label: sessionLineageLabel(s),
+            description: s.status,
+          }));
+      },
+    },
+    {
+      name: "next",
+      description: "Cycle to next chat/worktree in tree (Alt+Down)",
+    },
+    {
+      name: "prev",
+      description: "Cycle to previous chat/worktree in tree (Alt+Up)",
     },
     {
       name: "model",
@@ -709,29 +872,123 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
   };
 
   const openSwitchPicker = (): void => {
-    const items: SelectItem[] = [
-      ...state.sessions.map((s) => ({
+    const fmtStatus = (s: SessionRecord): string => {
+      if (s.status === "waiting_approval") return "! approval";
+      if (
+        s.status === "starting" ||
+        s.status === "working" ||
+        s.status === "thinking" ||
+        s.status === "dispatching"
+      ) {
+        return "● running";
+      }
+      if (s.status === "error") return "✕ error";
+      return "idle";
+    };
+    const fmtMeta = (s: SessionRecord): string => {
+      const parts = [fmtStatus(s), `${s.agentKind} · ${s.modelId}`];
+      if (s.diffSummary) parts.push(s.diffSummary);
+      if (s.id !== state.activeSessionId && (s.unreadCount ?? 0) > 0) {
+        parts.push(`[${s.unreadCount} unread]`);
+      }
+      if (s.lastMessagePreview) parts.push(s.lastMessagePreview.slice(0, 42));
+      return parts.join(" · ");
+    };
+
+    const items: SelectItem[] = [];
+    const seen = new Set<string>();
+    const meta = state.sessions.find((s) => s.id === "meta");
+    if (meta) {
+      seen.add(meta.id);
+      items.push({
+        value: meta.id,
+        label: `${meta.id === state.activeSessionId ? "● " : "  "}◆ Meta Coordinator`,
+        description: fmtMeta(meta),
+      });
+    }
+
+    const sortedRepos = [...state.repos].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+    );
+    for (const r of sortedRepos) {
+      const mainBot = state.sessions.find((s) => s.id === `bot-${r.id}`);
+      if (mainBot) {
+        seen.add(mainBot.id);
+        items.push({
+          value: mainBot.id,
+          label: `${mainBot.id === state.activeSessionId ? "● " : "  "}${r.name}  #main`,
+          description: fmtMeta(mainBot),
+        });
+      }
+      const wts = state.sessions
+        .filter((s) => s.repoId === r.id && s.id !== "meta" && s.id !== `bot-${r.id}`)
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      for (const wt of wts) {
+        seen.add(wt.id);
+        items.push({
+          value: wt.id,
+          label: `${wt.id === state.activeSessionId ? "● " : "  "}  ↳ ${wt.worktreeBranch ?? wt.title}`,
+          description: fmtMeta(wt),
+        });
+      }
+      items.push({
+        value: `__new_wt__:${r.id}`,
+        label: `    + New worktree in ${r.name}…`,
+        description: r.branch ? `branch from ${r.branch}` : "isolated git worktree",
+      });
+    }
+
+    for (const s of state.sessions) {
+      if (seen.has(s.id)) continue;
+      items.push({
         value: s.id,
         label: `${s.id === state.activeSessionId ? "● " : "  "}${s.title}`,
-        description: `${s.agentKind} · ${s.modelId}${s.worktreeBranch ? ` · ${s.worktreeBranch}` : ""}`,
-      })),
-      {
-        value: "__new__",
-        label: "+ New agent session…",
-        description: "Launch agy/pi in active repo or worktree",
-      },
-    ];
+        description: fmtMeta(s),
+      });
+    }
+
+    items.push({
+      value: "__new__",
+      label: "+ New agent session…",
+      description: "Launch agy/pi in active repo or worktree",
+    });
+
     openOverlay(
       new PickerOverlay(
-        "Switch Session / Agent",
+        "Chats & Worktree Tree",
         items,
         theme,
         (it) => {
           closeOverlay();
           if (it.value === "__new__") {
             openAgentPicker();
+          } else if (it.value.startsWith("__new_wt__:")) {
+            const repoId = it.value.slice("__new_wt__:".length);
+            const repoObj = state.repos.find((r) => r.id === repoId);
+            openOverlay(
+              new TextPromptOverlay(
+                `New Worktree · ${repoObj?.name ?? repoId}`,
+                "Branch / worktree name:",
+                "feat-1",
+                theme,
+                (name) => {
+                  closeOverlay();
+                  if (name.trim()) {
+                    send({
+                      type: "session_create",
+                      agentKind: state.defaultAgent,
+                      repoIdOrPath: repoId,
+                      title: name.trim(),
+                      worktreeName: name.trim(),
+                      useWorktree: true,
+                    });
+                  }
+                },
+                closeOverlay,
+              ),
+            );
           } else {
-            send({ type: "session_select", sessionId: it.value });
+            selectSession(it.value, it.value === "meta" ? "meta" : "push");
           }
         },
         closeOverlay,
@@ -1028,9 +1285,34 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         await openPairQr();
         return;
       case "/switch":
-        if (argStr) send({ type: "session_select", sessionId: argStr });
+      case "/chats":
+        if (argStr) selectSession(argStr, argStr === "meta" ? "meta" : "push");
         else openSwitchPicker();
         return;
+      case "/back":
+        popSessionBack();
+        return;
+      case "/in":
+        cutIntoSession(argStr || undefined);
+        return;
+      case "/next": {
+        const list = treeOrderedSessions();
+        if (list.length > 1) {
+          const idx = list.findIndex((s) => s.id === state.activeSessionId);
+          const next = list[(idx + 1 + list.length) % list.length]!;
+          selectSession(next.id, next.id === "meta" ? "meta" : "push");
+        }
+        return;
+      }
+      case "/prev": {
+        const list = treeOrderedSessions();
+        if (list.length > 1) {
+          const idx = list.findIndex((s) => s.id === state.activeSessionId);
+          const prev = list[(idx - 1 + list.length) % list.length]!;
+          selectSession(prev.id, prev.id === "meta" ? "meta" : "push");
+        }
+        return;
+      }
       case "/model":
         if (argStr) {
           const needle = argStr.toLowerCase();
@@ -1254,6 +1536,32 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
       openSwitchPicker();
       return { consume: true };
     }
+    if (matchesKey(data, "ctrl+b")) {
+      popSessionBack();
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+g")) {
+      cutIntoSession();
+      return { consume: true };
+    }
+    if (matchesKey(data, "alt+down")) {
+      const list = treeOrderedSessions();
+      if (list.length > 1) {
+        const idx = list.findIndex((s) => s.id === state.activeSessionId);
+        const next = list[(idx + 1 + list.length) % list.length]!;
+        selectSession(next.id, next.id === "meta" ? "meta" : "push");
+      }
+      return { consume: true };
+    }
+    if (matchesKey(data, "alt+up")) {
+      const list = treeOrderedSessions();
+      if (list.length > 1) {
+        const idx = list.findIndex((s) => s.id === state.activeSessionId);
+        const prev = list[(idx - 1 + list.length) % list.length]!;
+        selectSession(prev.id, prev.id === "meta" ? "meta" : "push");
+      }
+      return { consume: true };
+    }
     if (matchesKey(data, "ctrl+q")) {
       void openPairQr();
       return { consume: true };
@@ -1302,9 +1610,18 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     if (snap.workspaceDir !== undefined) state.workspaceDir = snap.workspaceDir;
     if (snap.repos !== undefined) state.repos = [...snap.repos];
     if (snap.voiceReady !== undefined) state.voiceReady = snap.voiceReady;
+    state.lastReturnedNote = snap.lastReturnedNote;
     if (snap.ttsMuted !== undefined) state.ttsMuted = snap.ttsMuted;
     if (snap.ttsProvider !== undefined) state.ttsProvider = snap.ttsProvider;
-    if (snap.activeSessionId !== undefined) state.activeSessionId = snap.activeSessionId;
+    if (snap.activeSessionId !== undefined) {
+      state.activeSessionId = snap.activeSessionId;
+      if (snap.activeSessionId === "meta") {
+        sessionBackStack.length = 0;
+        sessionBackStack.push("meta");
+      } else if (sessionBackStack.at(-1) !== snap.activeSessionId) {
+        sessionBackStack.push(snap.activeSessionId);
+      }
+    }
     if (snap.sessions !== undefined) state.sessions = [...snap.sessions];
     if (snap.models !== undefined) state.models = [...snap.models];
     if (snap.agents !== undefined) state.agents = [...snap.agents];

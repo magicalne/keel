@@ -37,6 +37,8 @@ export interface BuiltinToolsOptions {
     cwd: string;
     workspaceRef?: WorkspaceRef;
     model?: string;
+    repoId?: string;
+    repoName?: string;
   }) => Promise<void>;
 }
 
@@ -140,6 +142,8 @@ export function createBuiltinTools(opts: BuiltinToolsOptions): {
           cwd: wsRef?.path ?? repoPath,
           workspaceRef: wsRef,
           model: args.model ? String(args.model) : undefined,
+          repoId: target.repo?.id,
+          repoName: target.repo?.name,
         });
       }
 
