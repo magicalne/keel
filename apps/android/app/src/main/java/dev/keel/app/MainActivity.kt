@@ -2,6 +2,7 @@ package dev.keel.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,6 +46,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.keel.app.data.ConnectionsStore
@@ -102,18 +106,18 @@ private fun KeelAppRoot(store: ConnectionsStore) {
   var showWorkspaceSheet by remember { mutableStateOf(false) }
   var showModelSheet by remember { mutableStateOf(false) }
   var textMode by remember { mutableStateOf(false) }
-  var voiceStageOpen by remember { mutableStateOf(false) }
+  val app = remember { context.applicationContext as KeelApplication }
+  val client = app.client
+  val state by client.state.collectAsState()
+  val voiceController = app.voiceController
+  val voiceState by voiceController.ui.collectAsState()
+  var voiceStageOpen by remember { mutableStateOf(voiceController.ui.value.active) }
   var pairError by remember { mutableStateOf<String?>(null) }
   var draft by remember { mutableStateOf("") }
 
-  val client = remember { KeelClient() }
-  val state by client.state.collectAsState()
-  val voiceController = remember {
-    VoiceController { transcript ->
-      client.send(ClientCommandDto.Chat(text = transcript, source = "voice"))
-    }
+  LaunchedEffect(voiceState.active) {
+    if (voiceState.active) voiceStageOpen = true
   }
-  val voiceState by voiceController.ui.collectAsState()
 
   val connectTo: (SavedConnection) -> Unit = { conn ->
     val next = connections.filterNot { it.id == conn.id } + conn
@@ -150,23 +154,47 @@ private fun KeelAppRoot(store: ConnectionsStore) {
     if (parsed != null) connectTo(parsed) else pairError = "Invalid Keel QR code"
   }
 
-  val micPermissionLauncher = rememberLauncherForActivityResult(
+  val notifPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
-  ) { granted ->
-    if (granted && activeConn != null) {
+  ) { }
+
+  val startVoiceSession: () -> Unit = {
+    if (activeConn != null) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val hasNotif = ContextCompat.checkSelfPermission(
+          context,
+          Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasNotif) {
+          notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+      }
       voiceStageOpen = true
       voiceController.start(activeConn, mode = "vad")
     }
+  }
+
+  val micPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (granted) startVoiceSession()
   }
 
   LaunchedEffect(activeConn?.id) {
     if (activeConn != null) client.connect(activeConn)
   }
 
-  DisposableEffect(Unit) {
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        client.onAppForegrounded()
+        voiceController.reconnectNowIfNeeded()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
-      voiceController.stop()
-      client.disconnect()
+      lifecycleOwner.lifecycle.removeObserver(observer)
     }
   }
 
@@ -423,8 +451,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                     Manifest.permission.RECORD_AUDIO,
                   ) == PackageManager.PERMISSION_GRANTED
                   if (hasMic) {
-                    voiceStageOpen = true
-                    voiceController.start(activeConn, mode = "vad")
+                    startVoiceSession()
                   } else {
                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                   }
@@ -465,6 +492,10 @@ private fun KeelAppRoot(store: ConnectionsStore) {
           onPttStart = { voiceController.pttStart() },
           onPttEnd = { voiceController.pttEnd() },
           onInterrupt = { voiceController.interrupt() },
+          onReconnect = {
+            client.reconnectNowIfNeeded()
+            voiceController.reconnectNowIfNeeded()
+          },
           onClose = {
             voiceController.stop()
             voiceStageOpen = false

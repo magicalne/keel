@@ -1,12 +1,15 @@
 package dev.keel.app.voice
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.os.Handler
+import android.os.Looper
 import dev.keel.app.data.SavedConnection
 import dev.keel.app.protocol.VoiceClientFrameDto
 import dev.keel.app.protocol.VoiceServerFrameDto
@@ -31,7 +34,7 @@ import kotlin.math.sqrt
 data class VoiceUiState(
   val active: Boolean = false,
   val mode: String = "vad",
-  val state: String = "idle", // idle | listening | thinking | speaking
+  val state: String = "idle", // idle | connecting | reconnecting | listening | thinking | speaking
   val committedCaption: String = "",
   val tentativeCaption: String = "",
   val rmsLevel: Float = 0f,
@@ -40,10 +43,13 @@ data class VoiceUiState(
 )
 
 /**
- * Lightweight LAN voice controller: streams 16 kHz mono PCM16 to PC voice-sidecar,
- * plays 24 kHz PCM16 TTS replies, and flushes AudioTrack immediately on barge-in.
+ * Process-scoped LAN voice controller: streams 16 kHz mono PCM16 to PC voice-sidecar,
+ * plays TTS replies at engine sample rate, flushes AudioTrack immediately on barge-in,
+ * keeps running under KeelVoiceService when the screen is off, and auto-reconnects
+ * across transient drops or screen-wake events.
  */
 class VoiceController(
+  private val appContext: Context,
   private val onFinalTranscript: (String) -> Unit,
 ) {
   private val json = Json {
@@ -52,50 +58,95 @@ class VoiceController(
     explicitNulls = false
     classDiscriminator = "type"
   }
-  private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
+  private val http = OkHttpClient.Builder()
+    .connectTimeout(5, TimeUnit.SECONDS)
+    .readTimeout(0, TimeUnit.MILLISECONDS)
+    .pingInterval(15, TimeUnit.SECONDS)
+    .build()
+  private val handler = Handler(Looper.getMainLooper())
 
   private val _ui = MutableStateFlow(VoiceUiState())
   val ui: StateFlow<VoiceUiState> = _ui.asStateFlow()
 
+  @Volatile
   private var socket: WebSocket? = null
+  private val wsLive = AtomicBoolean(false)
   private val recording = AtomicBoolean(false)
   private var audioTrack: AudioTrack? = null
   private var echoCanceler: AcousticEchoCanceler? = null
 
+  @Volatile
+  private var activeConnection: SavedConnection? = null
+  @Volatile
+  private var activeMode: String = "vad"
+  @Volatile
+  private var stoppedByUser = true
+  private var retryDelayMs = 800L
+
   fun start(connection: SavedConnection, mode: String = "vad") {
-    stop()
-    _ui.value = VoiceUiState(active = true, mode = mode, state = "listening")
+    stoppedByUser = false
+    activeConnection = connection
+    activeMode = mode
+    retryDelayMs = 800L
+    handler.removeCallbacksAndMessages(null)
+    KeelVoiceService.start(appContext, "Connecting voice…")
+    _ui.value = VoiceUiState(active = true, mode = mode, state = "connecting")
+    openVoiceSocket(connection, mode)
+  }
+
+  private fun openVoiceSocket(connection: SavedConnection, mode: String) {
+    if (stoppedByUser) return
+    val prev = socket
+    socket = null
+    wsLive.set(false)
+    runCatching { prev?.close(1000, "reconnect") }
 
     val req = Request.Builder().url(connection.wsUrl("/voice")).build()
-    socket = http.newWebSocket(
+    lateinit var created: WebSocket
+    created = http.newWebSocket(
       req,
       object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+          if (webSocket !== socket) return
           send(VoiceClientFrameDto.Hello(token = connection.token, client = "android", mode = mode))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+          if (webSocket !== socket) return
           val frame = runCatching {
             json.decodeFromString<VoiceServerFrameDto>(text)
           }.getOrNull() ?: return
           when (frame) {
             is VoiceServerFrameDto.VoiceHelloOk -> {
+              retryDelayMs = 800L
+              wsLive.set(true)
               val stt = frame.stt.label ?: "STT"
               val tts = frame.tts.label ?: "TTS"
+              val statusLabel = if (mode == "ptt") "Push-to-Talk ready" else "Listening (Hands-Free)"
               _ui.update {
                 it.copy(
+                  active = true,
                   state = "listening",
                   engineLabel = "$stt · $tts",
                   error = null,
                 )
               }
+              KeelVoiceService.updateStatus(appContext, statusLabel)
               startCaptureLoop()
             }
             is VoiceServerFrameDto.VoiceHelloFail -> {
-              _ui.update { it.copy(error = frame.error) }
+              wsLive.set(false)
+              _ui.update { it.copy(state = "idle", error = frame.error) }
+              KeelVoiceService.updateStatus(appContext, "Voice auth error")
             }
             is VoiceServerFrameDto.VoiceState -> {
               _ui.update { it.copy(state = frame.state) }
+              val notifText = when (frame.state) {
+                "speaking" -> "Speaking reply…"
+                "thinking" -> "Thinking…"
+                else -> if (activeMode == "ptt") "Push-to-Talk ready" else "Listening (Hands-Free)"
+              }
+              KeelVoiceService.updateStatus(appContext, notifText)
             }
             is VoiceServerFrameDto.SttPartial -> {
               _ui.update {
@@ -124,25 +175,61 @@ class VoiceController(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+          if (webSocket !== socket) return
           val arr = bytes.toByteArray()
           audioTrack?.write(arr, 0, arr.size)
         }
 
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+          if (webSocket !== socket) return
+          wsLive.set(false)
+          if (!stoppedByUser) scheduleReconnect("Voice link closed")
+        }
+
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-          _ui.update {
-            it.copy(
-              active = true,
-              state = "idle",
-              error = t.message ?: "Voice link unavailable",
-            )
-          }
+          if (webSocket !== socket) return
+          wsLive.set(false)
+          if (!stoppedByUser) scheduleReconnect(t.message ?: "Voice link unavailable")
         }
       },
     )
+    socket = created
+  }
+
+  private fun scheduleReconnect(@Suppress("UNUSED_PARAMETER") reason: String) {
+    val conn = activeConnection ?: return
+    if (stoppedByUser) return
+    _ui.update {
+      it.copy(
+        active = true,
+        state = "reconnecting",
+        error = "Reconnecting voice…",
+      )
+    }
+    KeelVoiceService.updateStatus(appContext, "Reconnecting voice…")
+    val delay = retryDelayMs
+    retryDelayMs = (retryDelayMs * 2).coerceAtMost(8000L)
+    handler.removeCallbacksAndMessages(null)
+    handler.postDelayed({
+      if (!stoppedByUser && activeConnection == conn) {
+        openVoiceSocket(conn, activeMode)
+      }
+    }, delay)
+  }
+
+  fun reconnectNowIfNeeded() {
+    val conn = activeConnection ?: return
+    if (stoppedByUser || wsLive.get()) return
+    handler.post {
+      if (stoppedByUser || wsLive.get() || activeConnection != conn) return@post
+      handler.removeCallbacksAndMessages(null)
+      retryDelayMs = 800L
+      openVoiceSocket(conn, activeMode)
+    }
   }
 
   fun setMode(connection: SavedConnection, mode: String) {
-    if (_ui.value.mode == mode && _ui.value.active) return
+    if (_ui.value.mode == mode && _ui.value.active && wsLive.get()) return
     start(connection, mode = mode)
   }
 
@@ -163,10 +250,16 @@ class VoiceController(
   }
 
   fun stop() {
+    stoppedByUser = true
+    wsLive.set(false)
     recording.set(false)
-    socket?.close(1000, "voice stopped")
+    activeConnection = null
+    handler.removeCallbacksAndMessages(null)
+    val prev = socket
     socket = null
+    runCatching { prev?.close(1000, "voice stopped") }
     releaseAudioTrack()
+    KeelVoiceService.stop(appContext)
     _ui.value = VoiceUiState(active = false)
   }
 
@@ -185,57 +278,82 @@ class VoiceController(
         AudioFormat.CHANNEL_IN_MONO,
         AudioFormat.ENCODING_PCM_16BIT,
       ).coerceAtLeast(chunkSamples * 2)
-      val rec = runCatching {
-        AudioRecord(
-          MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-          sampleRate,
-          AudioFormat.CHANNEL_IN_MONO,
-          AudioFormat.ENCODING_PCM_16BIT,
-          minBuf,
-        ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-      }.getOrNull() ?: runCatching {
-        AudioRecord(
-          MediaRecorder.AudioSource.MIC,
-          sampleRate,
-          AudioFormat.CHANNEL_IN_MONO,
-          AudioFormat.ENCODING_PCM_16BIT,
-          minBuf,
-        )
-      }.getOrNull() ?: return@thread
-
-      runCatching {
-        if (AcousticEchoCanceler.isAvailable()) {
-          echoCanceler = AcousticEchoCanceler.create(rec.audioSessionId)?.apply {
-            enabled = true
-          }
-        }
-      }
-
       val buffer = ByteArray(chunkSamples * 2)
-      runCatching {
-        rec.startRecording()
+
+      try {
         while (recording.get()) {
-          val read = rec.read(buffer, 0, buffer.size)
-          if (read > 0) {
-            socket?.send(buffer.toByteString(0, read))
-            var sumSq = 0.0
-            var i = 0
-            while (i + 1 < read) {
-              val sample = ((buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xff)).toShort()
-              val norm = sample / 32768.0
-              sumSq += norm * norm
-              i += 2
+          val rec = runCatching {
+            AudioRecord(
+              MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+              sampleRate,
+              AudioFormat.CHANNEL_IN_MONO,
+              AudioFormat.ENCODING_PCM_16BIT,
+              minBuf,
+            ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+          }.getOrNull() ?: runCatching {
+            AudioRecord(
+              MediaRecorder.AudioSource.MIC,
+              sampleRate,
+              AudioFormat.CHANNEL_IN_MONO,
+              AudioFormat.ENCODING_PCM_16BIT,
+              minBuf,
+            ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+          }.getOrNull()
+
+          if (rec == null) {
+            Thread.sleep(350)
+            continue
+          }
+
+          runCatching {
+            if (AcousticEchoCanceler.isAvailable()) {
+              echoCanceler = AcousticEchoCanceler.create(rec.audioSessionId)?.apply {
+                enabled = true
+              }
             }
-            val rms = sqrt(sumSq / (read / 2).coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
-            _ui.update { it.copy(rmsLevel = (rms * 4f).coerceIn(0.08f, 1f)) }
+          }
+
+          try {
+            rec.startRecording()
+            while (recording.get()) {
+              val read = rec.read(buffer, 0, buffer.size)
+              if (read < 0) {
+                // OS interrupted audio capture (e.g. screen-off policy or phone call) -> recover cleanly.
+                break
+              }
+              if (read > 0) {
+                if (wsLive.get()) {
+                  socket?.send(buffer.toByteString(0, read))
+                }
+                var sumSq = 0.0
+                var i = 0
+                while (i + 1 < read) {
+                  val sample = ((buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xff)).toShort()
+                  val norm = sample / 32768.0
+                  sumSq += norm * norm
+                  i += 2
+                }
+                val rms = sqrt(sumSq / (read / 2).coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
+                _ui.update { it.copy(rmsLevel = (rms * 4f).coerceIn(0.08f, 1f)) }
+              }
+            }
+          } catch (_: Exception) {
+            // Re-acquire AudioRecord if session is still active.
+          } finally {
+            runCatching {
+              echoCanceler?.release()
+              echoCanceler = null
+            }
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+          }
+
+          if (recording.get()) {
+            Thread.sleep(350)
           }
         }
-      }
-      runCatching {
-        echoCanceler?.release()
-        echoCanceler = null
-        rec.stop()
-        rec.release()
+      } finally {
+        recording.set(false)
       }
     }
   }

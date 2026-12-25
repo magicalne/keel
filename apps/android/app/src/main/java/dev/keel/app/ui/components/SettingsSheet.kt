@@ -1,5 +1,9 @@
 package dev.keel.app.ui.components
 
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +36,7 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TonalToggleButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,11 +45,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.keel.app.data.PathCompletionDto
 import dev.keel.app.data.SavedConnection
 import dev.keel.app.protocol.RepoRecordDto
@@ -204,6 +213,76 @@ fun SettingsSheet(
               text = if (voiceReady) "Ready" else "Standby",
               style = MaterialTheme.typography.labelSmallEmphasized,
               color = if (voiceReady) sem.emerald else cs.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+          }
+        }
+      }
+
+      val context = LocalContext.current
+      val lifecycleOwner = LocalLifecycleOwner.current
+      val checkBatteryExempt: () -> Boolean = {
+        runCatching {
+          context.getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrDefault(false)
+      }
+      var batteryExempt by remember { mutableStateOf(checkBatteryExempt()) }
+      DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+          if (event == Lifecycle.Event.ON_RESUME) {
+            batteryExempt = checkBatteryExempt()
+          }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+      }
+      Spacer(Modifier.height(8.dp))
+      Surface(
+        onClick = {
+          if (!batteryExempt) {
+            runCatching {
+              context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }.onFailure {
+              runCatching {
+                context.startActivity(
+                  Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null),
+                  ),
+                )
+              }
+            }
+          }
+        },
+        shape = RoundedCornerShape(20.dp),
+        color = cs.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              "Background Voice (Battery)",
+              style = MaterialTheme.typography.titleSmallEmphasized,
+              color = cs.onSurface,
+            )
+            Text(
+              if (batteryExempt) "Screen-off voice allowed" else "Optimized — tap to allow screen-off voice",
+              style = MaterialTheme.typography.labelMedium,
+              color = cs.onSurfaceVariant,
+            )
+          }
+          Surface(
+            shape = CircleShape,
+            color = if (batteryExempt) sem.emeraldContainer else sem.amberContainer,
+          ) {
+            Text(
+              text = if (batteryExempt) "Unrestricted" else "Optimize",
+              style = MaterialTheme.typography.labelSmallEmphasized,
+              color = if (batteryExempt) sem.emerald else sem.amber,
               modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             )
           }

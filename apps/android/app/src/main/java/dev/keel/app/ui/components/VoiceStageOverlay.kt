@@ -76,22 +76,27 @@ fun VoiceStageOverlay(
   onPttEnd: () -> Unit,
   onInterrupt: () -> Unit,
   onClose: () -> Unit,
+  onReconnect: () -> Unit = {},
 ) {
   val cs = MaterialTheme.colorScheme
   val sem = LocalKeelSemantics.current
   val orbColor = when {
+    voice.state == "reconnecting" || voice.state == "connecting" -> sem.amber
     !voice.error.isNullOrBlank() -> sem.amber
     voice.state == "speaking" -> sem.emerald
     voice.state == "thinking" -> sem.cyan
     else -> cs.primary
   }
   val onOrbColor = when {
+    voice.state == "reconnecting" || voice.state == "connecting" -> Color(0xFF1A1100)
     !voice.error.isNullOrBlank() -> Color(0xFF1A1100)
     voice.state == "speaking" -> Color(0xFF042612)
     voice.state == "thinking" -> Color(0xFF002A3C)
     else -> cs.onPrimary
   }
   val stateLabel = when {
+    voice.state == "reconnecting" -> "RECONNECTING…"
+    voice.state == "connecting" -> "CONNECTING…"
     !voice.error.isNullOrBlank() -> voice.error
     voice.state == "speaking" -> "SPEAKING · TAP TO INTERRUPT"
     voice.state == "thinking" -> "THINKING"
@@ -330,7 +335,15 @@ fun VoiceStageOverlay(
       horizontalArrangement = Arrangement.spacedBy(14.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      if (voice.mode == "ptt") {
+      if (voice.state == "reconnecting" || !voice.error.isNullOrBlank()) {
+        FilledTonalButton(
+          onClick = onReconnect,
+          shape = CircleShape,
+          modifier = Modifier.height(54.dp),
+        ) {
+          Text("Reconnect now", style = MaterialTheme.typography.titleSmallEmphasized)
+        }
+      } else if (voice.mode == "ptt") {
         FilledTonalButton(
           onClick = { if (voice.state == "listening") onPttEnd() else onPttStart() },
           shape = CircleShape,

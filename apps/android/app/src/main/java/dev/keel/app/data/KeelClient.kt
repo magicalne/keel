@@ -43,8 +43,9 @@ class KeelClient {
     classDiscriminator = "type"
   }
   private val http = OkHttpClient.Builder()
+    .connectTimeout(5, TimeUnit.SECONDS)
     .readTimeout(0, TimeUnit.MILLISECONDS)
-    .pingInterval(5, TimeUnit.SECONDS)
+    .pingInterval(15, TimeUnit.SECONDS)
     .build()
   private val handler = Handler(Looper.getMainLooper())
 
@@ -52,31 +53,69 @@ class KeelClient {
   val state: StateFlow<KeelUiState> = _state.asStateFlow()
 
   private var currentConnection: SavedConnection? = null
+  @Volatile
   private var socket: WebSocket? = null
+  @Volatile
   private var closed = false
   private var retryDelayMs = 800L
 
   fun connect(connection: SavedConnection) {
-    disconnect()
+    if (
+      !closed &&
+      currentConnection == connection &&
+      (_state.value.linkStatus == LinkStatus.CONNECTED || _state.value.linkStatus == LinkStatus.CONNECTING)
+    ) {
+      return
+    }
+    handler.removeCallbacksAndMessages(null)
     closed = false
     currentConnection = connection
     retryDelayMs = 800L
     openSocket(connection)
   }
 
+  fun reconnectNowIfNeeded() {
+    val conn = currentConnection ?: return
+    if (closed || _state.value.linkError == "Invalid pairing token") return
+    if (_state.value.linkStatus == LinkStatus.CONNECTED) return
+    handler.post {
+      if (closed || currentConnection != conn) return@post
+      if (_state.value.linkStatus == LinkStatus.CONNECTED) return@post
+      handler.removeCallbacksAndMessages(null)
+      retryDelayMs = 800L
+      openSocket(conn)
+    }
+  }
+
+  fun onAppForegrounded() {
+    if (closed || currentConnection == null) return
+    if (_state.value.linkStatus != LinkStatus.CONNECTED) {
+      reconnectNowIfNeeded()
+    } else {
+      // Probe the socket and refresh snapshot in case updates landed while asleep.
+      send(ClientCommandDto.ProfileSwitch(profileId = _state.value.profileId))
+    }
+  }
+
   private fun openSocket(connection: SavedConnection) {
     if (closed) return
+    val prev = socket
+    socket = null
+    runCatching { prev?.cancel() }
     _state.update { it.copy(linkStatus = LinkStatus.CONNECTING, linkError = null) }
     val req = Request.Builder().url(connection.wsUrl("/ws")).build()
-    socket = http.newWebSocket(
+    lateinit var created: WebSocket
+    created = http.newWebSocket(
       req,
       object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+          if (webSocket !== socket) return
           retryDelayMs = 800L
           send(ClientCommandDto.Hello(token = connection.token, client = "android"))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+          if (webSocket !== socket) return
           val ev = runCatching {
             json.decodeFromString<ServerProjectionEventDto>(text)
           }.getOrNull() ?: return
@@ -84,14 +123,17 @@ class KeelClient {
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+          if (webSocket !== socket) return
           handleDisconnect(if (code == 4001) "Invalid pairing token" else null)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+          if (webSocket !== socket) return
           handleDisconnect(t.message ?: "Connection lost")
         }
       },
     )
+    socket = created
   }
 
   private fun handleDisconnect(err: String?) {
@@ -107,14 +149,16 @@ class KeelClient {
     val conn = currentConnection ?: return
     val delay = retryDelayMs
     retryDelayMs = (retryDelayMs * 2).coerceAtMost(8000L)
+    handler.removeCallbacksAndMessages(null)
     handler.postDelayed({ openSocket(conn) }, delay)
   }
 
   fun disconnect() {
     closed = true
     handler.removeCallbacksAndMessages(null)
-    socket?.close(1000, "client disconnect")
+    val prev = socket
     socket = null
+    runCatching { prev?.close(1000, "client disconnect") }
     _state.update { it.copy(linkStatus = LinkStatus.DISCONNECTED) }
   }
 

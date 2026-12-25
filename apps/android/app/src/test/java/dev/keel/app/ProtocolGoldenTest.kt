@@ -57,4 +57,35 @@ class ProtocolGoldenTest {
     assertEquals(s1.repos.size, s2.repos.size)
     assertEquals(s1.sessions.size, s2.sessions.size)
   }
+
+  @Test
+  fun reducerClearsStreamingDeltasOnIdleAndError() {
+    val withDelta = KeelStateReducer.reduce(
+      KeelUiState(),
+      ServerProjectionEventDto.ChatDelta(id = "m-1", delta = "partial ", role = "assistant"),
+    )
+    assertTrue(withDelta.streamingDeltas.isNotEmpty())
+
+    val afterIdle = KeelStateReducer.reduce(
+      withDelta,
+      ServerProjectionEventDto.AgentStatus(
+        state = "idle",
+        statusText = "",
+        activeTasks = 0,
+        pendingApprovals = 0,
+      ),
+    )
+    assertTrue(afterIdle.streamingDeltas.isEmpty())
+
+    val afterError = KeelStateReducer.reduce(
+      withDelta,
+      ServerProjectionEventDto.AgentStatus(
+        state = "error",
+        statusText = "boom",
+        activeTasks = 0,
+        pendingApprovals = 0,
+      ),
+    )
+    assertTrue(afterError.streamingDeltas.isEmpty())
+  }
 }
