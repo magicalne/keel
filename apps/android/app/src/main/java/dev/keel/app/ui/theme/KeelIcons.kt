@@ -25,15 +25,32 @@ object KeelIcons {
 
   val KeelMark: ImageVector by lazy {
     strokeIcon("KeelMark") {
-      // Ship's keel silhouette — bold minimal geometric V-spine
+      // Split-keel + central diamond silhouette (synced with ic_stat_keel.xml / keel-mark-mono.svg)
       path(
         fill = SolidColor(Color.White),
         pathFillType = PathFillType.NonZero,
       ) {
-        moveTo(12f, 2f)
-        lineTo(20f, 10f)
-        lineTo(12f, 22f)
-        lineTo(4f, 10f)
+        // Left keel wing
+        moveTo(11.19f, 1.98f)
+        lineTo(3.04f, 10.14f)
+        lineTo(11.19f, 22.02f)
+        lineTo(11.19f, 14.94f)
+        lineTo(7.90f, 10.14f)
+        lineTo(11.19f, 6.84f)
+        close()
+        // Right keel wing
+        moveTo(12.81f, 1.98f)
+        lineTo(20.96f, 10.14f)
+        lineTo(12.81f, 22.02f)
+        lineTo(12.81f, 14.94f)
+        lineTo(16.10f, 10.14f)
+        lineTo(12.81f, 6.84f)
+        close()
+        // Center diamond
+        moveTo(12.00f, 7.87f)
+        lineTo(14.27f, 10.14f)
+        lineTo(12.00f, 13.43f)
+        lineTo(9.73f, 10.14f)
         close()
       }
     }
