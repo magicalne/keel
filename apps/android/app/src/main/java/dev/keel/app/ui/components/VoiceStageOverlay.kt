@@ -98,7 +98,7 @@ fun VoiceStageOverlay(
     voice.state == "reconnecting" -> "RECONNECTING…"
     voice.state == "connecting" -> "CONNECTING…"
     !voice.error.isNullOrBlank() -> voice.error
-    voice.state == "speaking" -> "SPEAKING · TAP TO INTERRUPT"
+    voice.state == "speaking" -> "SPEAKING · JUST SPEAK TO INTERRUPT"
     voice.state == "thinking" -> "THINKING"
     else -> "LISTENING"
   }
@@ -360,7 +360,7 @@ fun VoiceStageOverlay(
           shape = CircleShape,
           modifier = Modifier.height(54.dp),
         ) {
-          Text("Interrupt", style = MaterialTheme.typography.titleSmallEmphasized)
+          Text("Stop speaking", style = MaterialTheme.typography.titleSmallEmphasized)
         }
       }
       Box(

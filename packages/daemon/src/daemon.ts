@@ -287,7 +287,7 @@ export class KeelDaemon {
         ok: true,
         profileId: this.opts.keel.profileId,
         machine: this.opts.machine,
-        version: this.opts.version ?? "0.5.3",
+        version: this.opts.version ?? "0.5.4",
         activeTasks,
         pendingApprovals,
         voiceReady: this.opts.voice?.ready() ?? false,
@@ -414,7 +414,7 @@ export class KeelDaemon {
           type: "hello_ok",
           profileId: this.opts.keel.profileId,
           machine: this.opts.machine,
-          version: this.opts.version ?? "0.5.3",
+          version: this.opts.version ?? "0.5.4",
           voiceReady: this.opts.voice?.ready() ?? false,
           snapshot: this.buildSnapshot(),
         });
@@ -854,6 +854,19 @@ export class KeelDaemon {
     upstream.on("message", (data: Buffer, isBinary: boolean) => {
       if (clientWs.readyState === WebSocket.OPEN) {
         clientWs.send(data, { binary: isBinary });
+      }
+      if (!isBinary) {
+        const text = data.toString("utf8");
+        if (text.includes('"tts_end"') && text.includes('"interrupted"')) {
+          try {
+            const msg = JSON.parse(text) as { type?: string; interrupted?: boolean };
+            if (msg.type === "tts_end" && msg.interrupted === true) {
+              void this.opts.sessionManager?.abort().catch(() => {});
+            }
+          } catch {
+            // ignore non-JSON frame
+          }
+        }
       }
     });
 

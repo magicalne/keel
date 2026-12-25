@@ -52,6 +52,12 @@ export interface VoiceSidecarOptions {
     onChunk: (pcm16: Buffer) => void,
   ) => Promise<void>;
   onUserUtterance?: (text: string) => void;
+  /** VAD probability threshold required for hands-free barge-in while speaking (default 0.65). */
+  bargeInThreshold?: number;
+  /** Minimum window RMS required for hands-free barge-in while speaking (default 0.03). */
+  bargeInMinRms?: number;
+  /** Consecutive voiced VAD windows required to barge in while speaking (default 3). */
+  bargeInConsecutiveWindows?: number;
 }
 
 function fakeSynthesize(
@@ -145,6 +151,9 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
   close: () => Promise<void>;
 }> {
   const fake = opts.fake ?? process.env.KEEL_AUDIO_FAKE === "1";
+  const bargeInThreshold = opts.bargeInThreshold ?? 0.65;
+  const bargeInMinRms = opts.bargeInMinRms ?? 0.03;
+  const bargeInConsecutiveWindows = Math.max(1, opts.bargeInConsecutiveWindows ?? 3);
 
   const stt: SttEngine =
     opts.stt ??
@@ -254,12 +263,24 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
       let voiceState: VoiceState = "idle";
       let speaking = false;
       let silenceWindows = 0;
+      let bargeInStreak = 0;
+      let bargeInPreRoll: Float32Array[] = [];
+      let clientPlaybackActive = false;
+      let lastTtsId: string | null = null;
+      let playbackDoneTimer: ReturnType<typeof setTimeout> | null = null;
       let pttActive = false;
       let pcmRemainder = new Float32Array(0);
       let utteranceSamples: Float32Array[] = [];
       let currentTtsAbort: AbortController | null = null;
       let currentTtsId: string | null = null;
       let vadChain: Promise<void> = Promise.resolve();
+
+      const clearPlaybackTimer = () => {
+        if (playbackDoneTimer) {
+          clearTimeout(playbackDoneTimer);
+          playbackDoneTimer = null;
+        }
+      };
 
       const sendFrame = (frame: VoiceServerFrame) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame));
@@ -271,11 +292,18 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
       };
 
       const interruptPlayback = () => {
-        if (currentTtsAbort && !currentTtsAbort.signal.aborted) {
-          const id = currentTtsId ?? "tts";
-          currentTtsAbort.abort();
+        bargeInStreak = 0;
+        bargeInPreRoll = [];
+        if ((currentTtsAbort && !currentTtsAbort.signal.aborted) || clientPlaybackActive) {
+          const id = currentTtsId ?? lastTtsId ?? "tts";
+          clearPlaybackTimer();
+          clientPlaybackActive = false;
+          if (currentTtsAbort && !currentTtsAbort.signal.aborted) {
+            currentTtsAbort.abort();
+          }
           currentTtsAbort = null;
           currentTtsId = null;
+          lastTtsId = null;
           sendFrame({ type: "tts_end", id, interrupted: true });
           setState("listening");
         }
@@ -285,11 +313,15 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
         const clean = sanitizeForSpeech(rawText);
         if (!clean || !tts.status.ready) return;
         interruptPlayback();
+        bargeInStreak = 0;
+        bargeInPreRoll = [];
         const ac = new AbortController();
         currentTtsAbort = ac;
         currentTtsId = id;
+        lastTtsId = id;
         setState("speaking");
         let started = false;
+        let totalAudioMs = 0;
         try {
           for await (const chunk of tts.synthesize(clean, ac.signal)) {
             if (ac.signal.aborted || ws.readyState !== WebSocket.OPEN) break;
@@ -297,6 +329,7 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
               started = true;
               sendFrame({ type: "tts_start", id, rate: chunk.rate });
             }
+            totalAudioMs += (chunk.pcm.length / 2 / chunk.rate) * 1000;
             ws.send(chunk.pcm, { binary: true });
           }
         } catch (err) {
@@ -310,8 +343,23 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
             currentTtsId = null;
             if (started) {
               sendFrame({ type: "tts_end", id, interrupted: false });
+              clientPlaybackActive = true;
+              clearPlaybackTimer();
+              const waitMs = Math.max(500, Math.min(30_000, Math.ceil(totalAudioMs) + 600));
+              playbackDoneTimer = setTimeout(() => {
+                playbackDoneTimer = null;
+                clientPlaybackActive = false;
+                lastTtsId = null;
+                bargeInStreak = 0;
+                bargeInPreRoll = [];
+                if (!currentTtsAbort && voiceState === "speaking") {
+                  setState("listening");
+                }
+              }, waitMs);
+            } else {
+              lastTtsId = null;
+              setState("listening");
             }
-            setState("listening");
           }
         }
       };
@@ -375,6 +423,15 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
             return;
           } else if (frame.type === "interrupt") {
             interruptPlayback();
+          } else if (frame.type === "playback_done") {
+            clearPlaybackTimer();
+            clientPlaybackActive = false;
+            lastTtsId = null;
+            bargeInStreak = 0;
+            bargeInPreRoll = [];
+            if (!currentTtsAbort && voiceState === "speaking") {
+              setState("listening");
+            }
           } else if (frame.type === "ptt_start") {
             interruptPlayback();
             pttActive = true;
@@ -415,11 +472,31 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
           .then(async () => {
             for (const win of windows) {
               const p = await vad!.prob(win);
+              if (voiceState === "speaking") {
+                if (p >= bargeInThreshold && computeRms(win) >= bargeInMinRms) {
+                  bargeInStreak += 1;
+                  bargeInPreRoll.push(win);
+                  if (bargeInStreak >= bargeInConsecutiveWindows) {
+                    const preRoll = bargeInPreRoll;
+                    const wasSpeaking = speaking;
+                    interruptPlayback();
+                    silenceWindows = 0;
+                    speaking = true;
+                    utteranceSamples.push(...preRoll);
+                    if (!wasSpeaking) {
+                      sendFrame({ type: "vad", speaking: true });
+                    }
+                  }
+                } else {
+                  bargeInStreak = 0;
+                  bargeInPreRoll = [];
+                }
+                continue;
+              }
+              bargeInStreak = 0;
+              bargeInPreRoll = [];
               if (p >= 0.5) {
                 silenceWindows = 0;
-                if (voiceState === "speaking") {
-                  interruptPlayback();
-                }
                 if (!speaking) {
                   speaking = true;
                   sendFrame({ type: "vad", speaking: true });
@@ -441,6 +518,8 @@ export async function startVoiceSidecar(opts: VoiceSidecarOptions): Promise<{
       });
 
       ws.on("close", () => {
+        clearPlaybackTimer();
+        clientPlaybackActive = false;
         currentTtsAbort?.abort();
       });
     });

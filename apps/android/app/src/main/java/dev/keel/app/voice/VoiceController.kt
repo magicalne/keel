@@ -8,6 +8,7 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
 import dev.keel.app.data.SavedConnection
@@ -26,8 +27,10 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
@@ -72,8 +75,18 @@ class VoiceController(
   private var socket: WebSocket? = null
   private val wsLive = AtomicBoolean(false)
   private val recording = AtomicBoolean(false)
+  private val audioTrackLock = Any()
+  @Volatile
   private var audioTrack: AudioTrack? = null
   private var echoCanceler: AcousticEchoCanceler? = null
+  private var noiseSuppressor: NoiseSuppressor? = null
+
+  private val playbackQueue = LinkedBlockingQueue<Pair<Long, ByteArray>>()
+  private val playbackGen = AtomicLong(0L)
+  private val playerRunning = AtomicBoolean(false)
+  private val ttsPlaying = AtomicBoolean(false)
+  @Volatile
+  private var playerThread: Thread? = null
 
   @Volatile
   private var activeConnection: SavedConnection? = null
@@ -140,6 +153,9 @@ class VoiceController(
               KeelVoiceService.updateStatus(appContext, "Voice auth error")
             }
             is VoiceServerFrameDto.VoiceState -> {
+              if (frame.state == "listening" && ttsPlaying.get()) {
+                return
+              }
               _ui.update { it.copy(state = frame.state) }
               val notifText = when (frame.state) {
                 "speaking" -> "Speaking reply…"
@@ -159,10 +175,23 @@ class VoiceController(
               }
               onFinalTranscript(frame.text)
             }
-            is VoiceServerFrameDto.TtsStart -> prepareAudioTrack(frame.rate)
+            is VoiceServerFrameDto.TtsStart -> {
+              playbackGen.incrementAndGet()
+              playbackQueue.clear()
+              prepareAudioTrack(frame.rate)
+              if (audioTrack != null) {
+                ttsPlaying.set(true)
+                ensurePlayerThread()
+              } else {
+                ttsPlaying.set(false)
+              }
+            }
             is VoiceServerFrameDto.TtsEnd -> {
               if (frame.interrupted) {
                 flushAudioTrack()
+              } else if (ttsPlaying.get()) {
+                playbackQueue.offer(playbackGen.get() to ByteArray(0))
+                ensurePlayerThread()
               } else {
                 send(VoiceClientFrameDto.PlaybackDone)
               }
@@ -170,14 +199,22 @@ class VoiceController(
             is VoiceServerFrameDto.VoiceError -> {
               _ui.update { it.copy(error = frame.message) }
             }
-            is VoiceServerFrameDto.Vad -> Unit
+            is VoiceServerFrameDto.Vad -> {
+              if (frame.speaking && (_ui.value.state == "speaking" || ttsPlaying.get())) {
+                flushAudioTrack()
+                _ui.update { it.copy(state = "listening") }
+                val label = if (activeMode == "ptt") "Push-to-Talk ready" else "Listening (Hands-Free)"
+                KeelVoiceService.updateStatus(appContext, label)
+              }
+            }
           }
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
           if (webSocket !== socket) return
-          val arr = bytes.toByteArray()
-          audioTrack?.write(arr, 0, arr.size)
+          if (ttsPlaying.get()) {
+            playbackQueue.offer(playbackGen.get() to bytes.toByteArray())
+          }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -258,6 +295,7 @@ class VoiceController(
     val prev = socket
     socket = null
     runCatching { prev?.close(1000, "voice stopped") }
+    stopPlayerThread()
     releaseAudioTrack()
     KeelVoiceService.stop(appContext)
     _ui.value = VoiceUiState(active = false)
@@ -312,6 +350,13 @@ class VoiceController(
               }
             }
           }
+          runCatching {
+            if (NoiseSuppressor.isAvailable()) {
+              noiseSuppressor = NoiseSuppressor.create(rec.audioSessionId)?.apply {
+                enabled = true
+              }
+            }
+          }
 
           try {
             rec.startRecording()
@@ -344,6 +389,10 @@ class VoiceController(
               echoCanceler?.release()
               echoCanceler = null
             }
+            runCatching {
+              noiseSuppressor?.release()
+              noiseSuppressor = null
+            }
             runCatching { rec.stop() }
             runCatching { rec.release() }
           }
@@ -358,45 +407,123 @@ class VoiceController(
     }
   }
 
+  private fun ensurePlayerThread() {
+    if (!playerRunning.compareAndSet(false, true)) return
+    val t = thread(name = "keel-tts-player", isDaemon = true, start = false) {
+      val self = Thread.currentThread()
+      try {
+        while (playerRunning.get() && playerThread === self) {
+          val item = try {
+            playbackQueue.poll(200, TimeUnit.MILLISECONDS)
+          } catch (_: InterruptedException) {
+            break
+          } ?: continue
+
+          val (gen, data) = item
+          if (gen != playbackGen.get()) continue
+
+          if (data.isEmpty()) {
+            if (gen == playbackGen.get()) {
+              ttsPlaying.set(false)
+              send(VoiceClientFrameDto.PlaybackDone)
+              if (_ui.value.state == "speaking") {
+                _ui.update { it.copy(state = "listening") }
+                val label = if (activeMode == "ptt") "Push-to-Talk ready" else "Listening (Hands-Free)"
+                KeelVoiceService.updateStatus(appContext, label)
+              }
+            }
+            continue
+          }
+
+          val track = audioTrack ?: continue
+          var offset = 0
+          while (offset < data.size && playerRunning.get() && gen == playbackGen.get()) {
+            val chunkLen = (data.size - offset).coerceAtMost(4800)
+            val written = runCatching {
+              track.write(data, offset, chunkLen)
+            }.getOrDefault(-1)
+            if (written <= 0) break
+            offset += written
+          }
+        }
+      } finally {
+        if (playerThread === self) {
+          playerRunning.set(false)
+          playerThread = null
+        }
+      }
+    }
+    playerThread = t
+    t.start()
+  }
+
+  private fun stopPlayerThread() {
+    playerRunning.set(false)
+    playerThread?.interrupt()
+    playerThread = null
+  }
+
   private fun prepareAudioTrack(sampleRate: Int) {
-    releaseAudioTrack()
-    val minBuf = AudioTrack.getMinBufferSize(
-      sampleRate,
-      AudioFormat.CHANNEL_OUT_MONO,
-      AudioFormat.ENCODING_PCM_16BIT,
-    ).coerceAtLeast(sampleRate / 5)
-    audioTrack = AudioTrack.Builder()
-      .setAudioAttributes(
-        AudioAttributes.Builder()
-          .setUsage(AudioAttributes.USAGE_ASSISTANT)
-          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-          .build(),
-      )
-      .setAudioFormat(
-        AudioFormat.Builder()
-          .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-          .setSampleRate(sampleRate)
-          .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-          .build(),
-      )
-      .setBufferSizeInBytes(minBuf)
-      .setTransferMode(AudioTrack.MODE_STREAM)
-      .build().also { it.play() }
+    synchronized(audioTrackLock) {
+      runCatching {
+        audioTrack?.pause()
+        audioTrack?.flush()
+        audioTrack?.stop()
+        audioTrack?.release()
+      }
+      audioTrack = null
+      val minBuf = AudioTrack.getMinBufferSize(
+        sampleRate,
+        AudioFormat.CHANNEL_OUT_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+      ).coerceAtLeast(sampleRate / 5)
+      audioTrack = runCatching {
+        AudioTrack.Builder()
+          .setAudioAttributes(
+            AudioAttributes.Builder()
+              .setUsage(AudioAttributes.USAGE_ASSISTANT)
+              .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+              .build(),
+          )
+          .setAudioFormat(
+            AudioFormat.Builder()
+              .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+              .setSampleRate(sampleRate)
+              .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+              .build(),
+          )
+          .setBufferSizeInBytes(minBuf)
+          .setTransferMode(AudioTrack.MODE_STREAM)
+          .build().also { it.play() }
+      }.getOrNull()
+    }
   }
 
   private fun flushAudioTrack() {
-    runCatching {
-      audioTrack?.pause()
-      audioTrack?.flush()
-      audioTrack?.play()
+    playbackGen.incrementAndGet()
+    playbackQueue.clear()
+    ttsPlaying.set(false)
+    synchronized(audioTrackLock) {
+      runCatching {
+        audioTrack?.pause()
+        audioTrack?.flush()
+        audioTrack?.play()
+      }
     }
   }
 
   private fun releaseAudioTrack() {
-    runCatching {
-      audioTrack?.stop()
-      audioTrack?.release()
+    playbackGen.incrementAndGet()
+    playbackQueue.clear()
+    ttsPlaying.set(false)
+    synchronized(audioTrackLock) {
+      runCatching {
+        audioTrack?.pause()
+        audioTrack?.flush()
+        audioTrack?.stop()
+        audioTrack?.release()
+      }
+      audioTrack = null
     }
-    audioTrack = null
   }
 }
