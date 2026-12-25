@@ -206,6 +206,8 @@ export interface RepoRecord {
   name: string;
   path: string;
   branch?: string;
+  aliases?: string[];
+  description?: string;
   active: boolean;
   addedAt: number;
 }
@@ -223,6 +225,7 @@ export interface StateSnapshot {
   workspaceDir?: string;
   repos?: RepoRecord[];
   voiceReady?: boolean;
+  voiceTarget?: string;
   activeSessionId?: string;
   sessions?: SessionRecord[];
   models?: ModelInfo[];
@@ -293,6 +296,8 @@ export type ClientCommand =
   | { type: "repo_import"; path: string; alias?: string; activate?: boolean }
   | { type: "repo_open"; idOrPath: string }
   | { type: "repo_remove"; id: string }
+  | { type: "repo_update"; id: string; aliases?: string[]; description?: string }
+  | { type: "voice_target_set"; target: string }
   | {
       type: "session_create";
       agentKind: string;

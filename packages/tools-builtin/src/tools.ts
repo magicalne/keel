@@ -12,6 +12,10 @@ export interface RepoRegistryLike {
   getActive(): RepoRecord | undefined;
   importRepo(rawPath: string, opts?: { alias?: string; activate?: boolean }): Promise<RepoRecord>;
   openRepo(idOrPath: string): Promise<RepoRecord>;
+  updateRepo?(
+    idOrName: string,
+    patch: { aliases?: string[]; description?: string },
+  ): RepoRecord | undefined;
   removeRepo(id: string): boolean;
   scanWorkspace(maxDepth?: number, maxRepos?: number): Promise<RepoRecord[]>;
   resolveTargetRepo(hint?: string): Promise<{ path: string; isGit: boolean; repo?: RepoRecord }>;
@@ -351,13 +355,15 @@ export function createBuiltinTools(opts: BuiltinToolsOptions): {
   const repoManage: DomainTool = {
     name: "repo_manage",
     description:
-      "Manage the Keel ADE workspace folder and imported git repositories (list, import, open, remove, or scan).",
+      "Manage the Keel ADE workspace folder and imported git repositories (list, import, open, update, remove, or scan).",
     schema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["list", "import", "open", "remove", "scan"] },
+        action: { type: "string", enum: ["list", "import", "open", "update", "remove", "scan"] },
         path: { type: "string" },
         alias: { type: "string" },
+        aliases: { type: "array", items: { type: "string" } },
+        description: { type: "string" },
         id: { type: "string" },
       },
       required: ["action"],
@@ -398,6 +404,22 @@ export function createBuiltinTools(opts: BuiltinToolsOptions): {
           const repo = await registry.openRepo(String(target));
           return { ok: true, data: { repo } };
         }
+        if (action === "update") {
+          const target = args.id ?? args.alias ?? args.path;
+          if (!target) {
+            return { ok: false, data: { error: "id or alias is required for update" } };
+          }
+          if (!registry.updateRepo) {
+            return { ok: false, data: { error: "repo_manage update is not supported." } };
+          }
+          const aliases = Array.isArray(args.aliases) ? args.aliases.map(String) : undefined;
+          const description = typeof args.description === "string" ? args.description : undefined;
+          const repo = registry.updateRepo(String(target), { aliases, description });
+          if (!repo) {
+            return { ok: false, data: { error: `repository not found: ${String(target)}` } };
+          }
+          return { ok: true, data: { repo } };
+        }
         if (action === "remove") {
           if (!args.id) return { ok: false, data: { error: "id is required for remove" } };
           const removed = registry.removeRepo(String(args.id));
@@ -416,9 +438,14 @@ export function createBuiltinTools(opts: BuiltinToolsOptions): {
       async head() {
         const reg = opts.repoRegistry;
         if (!reg) return "no repo registry";
+        const repos = reg.list();
         const active = reg.getActive();
-        const count = reg.list().length;
-        return `${count} repo(s)${active ? ` · active: ${active.name}` : ""}`;
+        const slotted = [...repos]
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+          .slice(0, 12)
+          .map((r, i) => `${i + 1}:@${r.name}`)
+          .join(", ");
+        return `${repos.length} repo(s)${active ? ` · active: ${active.name}` : ""}${slotted ? ` · slots: ${slotted}` : ""}`;
       },
       async summary() {
         const reg = opts.repoRegistry;

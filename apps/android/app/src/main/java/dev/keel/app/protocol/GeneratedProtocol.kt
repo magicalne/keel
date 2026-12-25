@@ -94,6 +94,8 @@ data class RepoRecordDto(
   val name: String,
   val path: String,
   val branch: String? = null,
+  val aliases: List<String>? = null,
+  val description: String? = null,
   val active: Boolean = false,
   val addedAt: Long,
 )
@@ -160,6 +162,7 @@ data class StateSnapshotDto(
   val workspaceDir: String? = null,
   val repos: List<RepoRecordDto> = emptyList(),
   val voiceReady: Boolean? = null,
+  val voiceTarget: String? = null,
   val activeSessionId: String? = null,
   val sessions: List<SessionRecordDto> = emptyList(),
   val models: List<ModelInfoDto> = emptyList(),
@@ -282,6 +285,18 @@ sealed interface ClientCommandDto {
   @Serializable
   @SerialName("repo_remove")
   data class RepoRemove(val id: String) : ClientCommandDto
+
+  @Serializable
+  @SerialName("repo_update")
+  data class RepoUpdate(
+    val id: String,
+    val aliases: List<String>? = null,
+    val description: String? = null,
+  ) : ClientCommandDto
+
+  @Serializable
+  @SerialName("voice_target_set")
+  data class VoiceTargetSet(val target: String) : ClientCommandDto
 
   @Serializable
   @SerialName("session_create")

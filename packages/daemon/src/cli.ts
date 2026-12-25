@@ -25,6 +25,7 @@ import {
 import { keelDir, loadOrCreateHostConfig, saveHostConfig } from "./config.ts";
 import { KeelDaemon } from "./daemon.ts";
 import { discoverAgentsAndModels } from "./model-catalog.ts";
+import type { VoiceClassifierDecision, VoiceRepoClassifier } from "./repo-router.ts";
 import { SessionManager } from "./session-manager.ts";
 
 export interface StartPersonalDaemonOptions {
@@ -154,7 +155,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
     models: modelRuntime,
     ...(resolvedMetaModel ? { defaultModel: resolvedMetaModel } : {}),
     defaultThinkingLevel: cfg.defaultThinkingLevel ?? "off",
-    systemPrompt: `You are Keel, a calm, concise multi-agent ADE coordinator. Respond in crisp plain prose (LOD 0). Your default workspace folder is ${workspaceDir}. Use repo_manage (list/import/open/scan/remove) to manage any git repository inside or outside the workspace folder. Delegate long work asynchronously via task_spawn (passing optional 'repo' alias/path; git worktrees are created automatically for git repos). Never poll; rely on event wakeups.`,
+    systemPrompt: `You are Keel, a calm, concise multi-agent ADE coordinator. Respond in crisp plain prose (LOD 0). Your default workspace folder is ${workspaceDir}. Use repo_manage (list/import/open/update/scan/remove) to manage any git repository inside or outside the workspace folder. Honor any [Resolved Repo Targets] block deterministically without guessing. When a voice turn acts on a repository, always begin your first sentence with "In <repo-name>, ...". Delegate long work asynchronously via task_spawn (passing optional 'repo' alias/path; git worktrees are created automatically for git repos). Never poll; rely on event wakeups.`,
     beforeToolHooks: [
       async (call) => {
         const keel = keelRef.current;
@@ -379,6 +380,73 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
   });
   sessionManagerRef.current = sessionManager;
 
+  const voiceRepoClassifier: VoiceRepoClassifier = async (input) => {
+    const meta = sessionManager.get("meta");
+    const provider = meta?.provider ?? resolvedMetaModel?.provider;
+    const modelId = meta?.modelId || resolvedMetaModel?.modelId;
+    if (!provider || !modelId) return null;
+    const model = modelRuntime.getModel(provider, modelId);
+    if (!model) return null;
+    const systemPrompt = [
+      "You are a strict closed-set repository target classifier for voice transcripts.",
+      "STT often drops '@', turns 'at' into 'add', or introduces homophones/splits (e.g. 'kiel' -> 'keel', 'k8 zops' -> 'k8s-ops').",
+      'Return ONLY compact JSON: {"action":"meta"|"direct_repo"|"multi_repo"|"clarify","repoIds":[...],"confidence":0..1,"cleanedCommand":"...","clarifyQuestion":"optional"}.',
+      "Use ONLY repo IDs from the provided list. Never invent IDs.",
+      "Use action='meta' for general questions or commands not clearly targeting a repo.",
+      "Use action='direct_repo' only when one repo is clearly intended.",
+      "Use action='multi_repo' when two or more repos are clearly intended.",
+      "Use action='clarify' when a repo reference is ambiguous or low-confidence.",
+    ].join("\n");
+    const userPayload = JSON.stringify({
+      transcript: input.transcript,
+      activeRepoId: input.activeRepoId ?? null,
+      repos: input.repos,
+    });
+    try {
+      const msg = await modelRuntime.completeSimple(
+        model,
+        {
+          systemPrompt,
+          messages: [{ role: "user", content: userPayload, timestamp: Date.now() }],
+        },
+        { maxTokens: 160, signal: AbortSignal.timeout(2500) },
+      );
+      const rawText = msg.content
+        .filter((b): b is { type: "text"; text: string } => b.type === "text" && "text" in b)
+        .map((b) => b.text)
+        .join("")
+        .trim();
+      const jsonText = rawText
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+      const parsed = JSON.parse(jsonText) as Partial<VoiceClassifierDecision>;
+      if (
+        parsed.action !== "meta" &&
+        parsed.action !== "direct_repo" &&
+        parsed.action !== "multi_repo" &&
+        parsed.action !== "clarify"
+      ) {
+        return null;
+      }
+      if (!Array.isArray(parsed.repoIds) || typeof parsed.confidence !== "number") return null;
+      return {
+        action: parsed.action,
+        repoIds: parsed.repoIds.filter((x): x is string => typeof x === "string"),
+        confidence: parsed.confidence,
+        cleanedCommand:
+          typeof parsed.cleanedCommand === "string" && parsed.cleanedCommand.trim()
+            ? parsed.cleanedCommand.trim()
+            : input.transcript,
+        ...(typeof parsed.clarifyQuestion === "string" && parsed.clarifyQuestion.trim()
+          ? { clarifyQuestion: parsed.clarifyQuestion.trim() }
+          : {}),
+      };
+    } catch {
+      return null;
+    }
+  };
+
   const daemon = new KeelDaemon({
     keel,
     token: cfg.token,
@@ -389,6 +457,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
     hostConfig: cfg,
     modelCatalog,
     dataDir: dir,
+    voiceRepoClassifier,
     voice: {
       url: () => voiceUrl,
       ready: () => voiceReady,

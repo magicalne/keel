@@ -193,7 +193,11 @@ export class KeelInstance {
     return this.kernel.ingestWebhook(this.profileId, sourceName, rawHeaders, rawBody);
   }
 
-  async submitUserMessage(text: string, source: MessageSource = "text"): Promise<ChatEntry> {
+  async submitUserMessage(
+    text: string,
+    source: MessageSource = "text",
+    extraContext?: string,
+  ): Promise<ChatEntry> {
     const entry: ChatEntry = {
       id: `u-${randomUUID().slice(0, 8)}`,
       sessionId: "meta",
@@ -217,9 +221,10 @@ export class KeelInstance {
 
     if (this.runtime) {
       const head = await this.getMetaContextHead();
+      const extra = extraContext?.trim();
       this.projections.setAgentStatus("thinking", "thinking…");
       await this.runtime.submit(this.metaSessionId, {
-        content: `${head}\n\nUser: ${text}`,
+        content: extra ? `${head}\n\n${extra}\n\nUser: ${text}` : `${head}\n\nUser: ${text}`,
         requestId: entry.id,
         whenBusy: "steer",
       });

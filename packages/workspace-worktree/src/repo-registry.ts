@@ -69,6 +69,75 @@ async function readCurrentBranch(repoRoot: string): Promise<string | undefined> 
   }
 }
 
+function readRepoDescription(repoRoot: string): string | undefined {
+  const cap = (s: string) => {
+    const cleaned = s.replace(/\s+/g, " ").trim();
+    return cleaned ? cleaned.slice(0, 120) : undefined;
+  };
+  try {
+    const pkgPath = join(repoRoot, "package.json");
+    if (existsSync(pkgPath)) {
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { description?: unknown };
+      if (typeof pkg.description === "string") {
+        const hit = cap(pkg.description);
+        if (hit) return hit;
+      }
+    }
+  } catch {
+    // ignore invalid package.json
+  }
+  for (const manifest of ["Cargo.toml", "pyproject.toml"]) {
+    try {
+      const path = join(repoRoot, manifest);
+      if (!existsSync(path)) continue;
+      const m = readFileSync(path, "utf8").match(/^\s*description\s*=\s*["']([^"']+)["']/m);
+      if (m?.[1]) {
+        const hit = cap(m[1]);
+        if (hit) return hit;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    const readmePath = join(repoRoot, "README.md");
+    if (existsSync(readmePath)) {
+      const lines = readFileSync(readmePath, "utf8").split(/\r?\n/);
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (
+          !line ||
+          line.startsWith("#") ||
+          line.startsWith("!") ||
+          line.startsWith("[!") ||
+          line.startsWith("<") ||
+          line.startsWith("```")
+        ) {
+          continue;
+        }
+        const hit = cap(line.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1"));
+        if (hit) return hit;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+function normalizeAliases(raw: readonly string[] | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = item.trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function slugify(raw: string): string {
   const s = raw
     .toLowerCase()
@@ -186,9 +255,13 @@ export class RepoRegistry {
       throw new Error(`Not a git repository: ${candidate}`);
     }
     const branch = await readCurrentBranch(topLevel);
+    const detectedDescription = readRepoDescription(topLevel);
     const existing = this.repos.find((r) => resolve(r.path) === topLevel);
     if (existing) {
       existing.branch = branch;
+      if (!existing.description && detectedDescription) {
+        existing.description = detectedDescription;
+      }
       if (opts?.alias?.trim()) {
         const nextSlug = slugify(opts.alias);
         if (
@@ -212,6 +285,7 @@ export class RepoRegistry {
       name,
       path: topLevel,
       ...(branch ? { branch } : {}),
+      ...(detectedDescription ? { description: detectedDescription } : {}),
       active: false,
       addedAt: Date.now(),
     };
@@ -248,6 +322,30 @@ export class RepoRegistry {
       return { ...byPath, active: true };
     }
     return this.importRepo(needle, { activate: true });
+  }
+
+  updateRepo(
+    idOrName: string,
+    patch: { aliases?: string[]; description?: string },
+  ): RepoRecord | undefined {
+    const needle = idOrName.trim();
+    if (!needle) return undefined;
+    const lower = needle.toLowerCase();
+    const hit = this.repos.find((r) => r.id === needle || r.name.toLowerCase() === lower);
+    if (!hit) return undefined;
+    if (patch.aliases !== undefined) {
+      const normalized = normalizeAliases(patch.aliases);
+      if (normalized) hit.aliases = normalized;
+      else Reflect.deleteProperty(hit, "aliases");
+    }
+    if (patch.description !== undefined) {
+      const clean = patch.description.replace(/\s+/g, " ").trim().slice(0, 120);
+      if (clean) hit.description = clean;
+      else Reflect.deleteProperty(hit, "description");
+    }
+    this.save();
+    this.emitChange();
+    return { ...hit, active: hit.id === this.activeRepoId };
   }
 
   removeRepo(id: string): boolean {

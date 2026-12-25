@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.keel.app.protocol.RepoRecordDto
 import dev.keel.app.ui.theme.KeelIcons
 import dev.keel.app.ui.theme.LocalKeelSemantics
 
@@ -66,6 +67,7 @@ fun KeelFloatingDock(
   pendingDecisions: Int,
   textMode: Boolean,
   draft: String,
+  repos: List<RepoRecordDto> = emptyList(),
   onSelectTab: (KeelTab) -> Unit,
   onToggleTextMode: (Boolean) -> Unit,
   onDraftChange: (String) -> Unit,
@@ -109,6 +111,48 @@ fun KeelFloatingDock(
                     color = cs.onSecondaryContainer,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                   )
+                }
+              }
+            }
+          }
+        } else {
+          val atMatch = Regex("(?:^|\\s)(@([^\\s]*))$").find(draft)
+          if (atMatch != null) {
+            val token = atMatch.groupValues[1]
+            val query = atMatch.groupValues[2].lowercase()
+            val sortedRepos = repos.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            val chips = buildList {
+              for (r in sortedRepos) {
+                val matches = query.isEmpty() ||
+                  r.name.lowercase().contains(query) ||
+                  (r.aliases?.any { it.lowercase().contains(query) } == true)
+                if (matches) add("@${r.name}")
+              }
+              if (query.isEmpty() || "meta".contains(query)) {
+                add("@meta")
+              }
+            }
+            if (chips.isNotEmpty()) {
+              Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                for (chip in chips) {
+                  Surface(
+                    onClick = {
+                      val replaceAt = draft.length - token.length
+                      onDraftChange(draft.substring(0, replaceAt) + "$chip ")
+                    },
+                    shape = CircleShape,
+                    color = cs.primaryContainer,
+                  ) {
+                    Text(
+                      text = chip,
+                      style = MaterialTheme.typography.labelMedium,
+                      color = cs.onPrimaryContainer,
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                  }
                 }
               }
             }

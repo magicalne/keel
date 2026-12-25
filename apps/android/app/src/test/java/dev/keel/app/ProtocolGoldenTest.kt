@@ -44,6 +44,8 @@ class ProtocolGoldenTest {
     assertEquals("/workspace", s1.workspaceDir)
     assertEquals(1, s1.repos.size)
     assertEquals("keel", s1.activeRepo?.name)
+    assertEquals(listOf("kiel"), s1.repos.first().aliases)
+    assertEquals("meta", s1.voiceTarget)
     assertEquals("meta", s1.activeSessionId)
     assertEquals(1, s1.sessions.size)
     assertTrue(s1.models.isNotEmpty())
@@ -56,6 +58,18 @@ class ProtocolGoldenTest {
     assertEquals(s1.pendingApprovals.size, s2.pendingApprovals.size)
     assertEquals(s1.repos.size, s2.repos.size)
     assertEquals(s1.sessions.size, s2.sessions.size)
+  }
+
+  @Test
+  fun reducerUpdatesVoiceTargetFromSnapshot() {
+    val raw = javaClass.classLoader!!.getResource("golden/vectors.json")!!.readText()
+    val decoded = json.decodeFromString<GoldenVectorsDto>(raw)
+    val helloOk = decoded.serverEvents.first { it is ServerProjectionEventDto.HelloOk } as ServerProjectionEventDto.HelloOk
+    val s1 = KeelStateReducer.reduce(KeelUiState(), helloOk)
+    val pinned = s1.copy()
+    val updatedSnap = helloOk.snapshot.copy(voiceTarget = "repo-keel-1")
+    val s2 = KeelStateReducer.reduce(pinned, ServerProjectionEventDto.StateSnapshotEvent(snapshot = updatedSnap))
+    assertEquals("repo-keel-1", s2.voiceTarget)
   }
 
   @Test

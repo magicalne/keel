@@ -7,14 +7,17 @@
  *   - POST /hooks/:source verifies HMAC signature and persists to SQLite BEFORE returning 200.
  */
 
+import { randomUUID } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { KeelInstance, WorkspaceRef } from "@keel/core";
+import { type KeelInstance, type WorkspaceRef, persistAndProjectChat } from "@keel/core";
 import {
   type AgentRuntimeInfo,
+  type ChatEntry,
   type ExecutionMode,
   type ModelInfo,
   type PairInfo,
+  type RepoRecord,
   type ServerProjectionEvent,
   type StateSnapshot,
   type ThinkingEffort,
@@ -31,6 +34,14 @@ import {
   writePairFile,
 } from "./config.ts";
 import { getStructuredDiff, shipChanges } from "./git-ops.ts";
+import {
+  type VoiceRepoClassifier,
+  formatResolvedTargetsContext,
+  parseTextRepoMentions,
+  resolveClarificationReply,
+  routeVoiceTranscript,
+  sortReposForVoiceSlots,
+} from "./repo-router.ts";
 import type { SessionManager } from "./session-manager.ts";
 
 export interface VoiceUpstreamConfig {
@@ -49,6 +60,7 @@ export interface KeelDaemonOptions {
   hostConfig?: KeelHostConfig;
   modelCatalog?: { agents: AgentRuntimeInfo[]; models: ModelInfo[] };
   voice?: VoiceUpstreamConfig;
+  voiceRepoClassifier?: VoiceRepoClassifier;
   onVoiceConfig?: (cfg: { ttsProvider?: string; muted?: boolean }) => void;
   writePairJson?: boolean;
   dataDir?: string;
@@ -118,6 +130,12 @@ export class KeelDaemon {
   private pairInfo?: PairInfo;
   private boundHost = "127.0.0.1";
   private boundPort = 0;
+  private voiceTarget = "meta";
+  private pendingVoiceClarification?: {
+    originalTranscript: string;
+    candidates: RepoRecord[];
+    ts: number;
+  };
 
   constructor(private readonly opts: KeelDaemonOptions) {}
 
@@ -218,6 +236,7 @@ export class KeelDaemon {
           }
         : {}),
       voiceReady: this.opts.voice?.ready() ?? false,
+      voiceTarget: this.voiceTarget,
       activeSessionId,
       ...(this.opts.sessionManager ? { sessions: this.opts.sessionManager.list() } : {}),
       ...(this.opts.modelCatalog
@@ -240,6 +259,16 @@ export class KeelDaemon {
     this.broadcast({ type: "state_snapshot", snapshot: this.buildSnapshot() });
   }
 
+  private speakDirect(text: string, id = `ack-${randomUUID().slice(0, 8)}`): void {
+    if (!text.trim() || this.opts.hostConfig?.ttsMuted || this.voiceUpstreams.size === 0) return;
+    const speakPayload = JSON.stringify({ type: "__speak__", id, text });
+    for (const upstream of this.voiceUpstreams) {
+      if (upstream.readyState === WebSocket.OPEN) {
+        upstream.send(speakPayload);
+      }
+    }
+  }
+
   broadcast(event: ServerProjectionEvent): void {
     const line = JSON.stringify(event);
     for (const ws of this.clients) {
@@ -247,23 +276,8 @@ export class KeelDaemon {
         ws.send(line);
       }
     }
-    if (
-      event.type === "chat_final" &&
-      event.entry.role === "assistant" &&
-      event.entry.text.trim() &&
-      !this.opts.hostConfig?.ttsMuted &&
-      this.voiceUpstreams.size > 0
-    ) {
-      const speakPayload = JSON.stringify({
-        type: "__speak__",
-        id: event.entry.id,
-        text: event.entry.text,
-      });
-      for (const upstream of this.voiceUpstreams) {
-        if (upstream.readyState === WebSocket.OPEN) {
-          upstream.send(speakPayload);
-        }
-      }
+    if (event.type === "chat_final" && event.entry.role === "assistant") {
+      this.speakDirect(event.entry.text, event.entry.id);
     }
   }
 
@@ -287,7 +301,7 @@ export class KeelDaemon {
         ok: true,
         profileId: this.opts.keel.profileId,
         machine: this.opts.machine,
-        version: this.opts.version ?? "0.5.4",
+        version: this.opts.version ?? "0.5.5",
         activeTasks,
         pendingApprovals,
         voiceReady: this.opts.voice?.ready() ?? false,
@@ -414,7 +428,7 @@ export class KeelDaemon {
           type: "hello_ok",
           profileId: this.opts.keel.profileId,
           machine: this.opts.machine,
-          version: this.opts.version ?? "0.5.4",
+          version: this.opts.version ?? "0.5.5",
           voiceReady: this.opts.voice?.ready() ?? false,
           snapshot: this.buildSnapshot(),
         });
@@ -444,6 +458,8 @@ export class KeelDaemon {
       case "chat":
         if (this.opts.onChat) {
           await this.opts.onChat(cmd.text, cmd.source, cmd.targetTaskId);
+        } else if (this.opts.sessionManager && this.opts.repoRegistry) {
+          await this.dispatchRoutedChat(cmd.text, cmd.source, cmd.sessionId);
         } else if (this.opts.sessionManager) {
           await this.opts.sessionManager.sendMessage(
             cmd.sessionId ?? this.opts.sessionManager.getActiveId(),
@@ -807,6 +823,9 @@ export class KeelDaemon {
           });
           return;
         }
+        if (this.voiceTarget === cmd.id) {
+          this.voiceTarget = "meta";
+        }
         this.opts.sessionManager?.syncActiveRepo();
         this.broadcastSnapshot();
         this.sendEvent(ws, {
@@ -817,8 +836,278 @@ export class KeelDaemon {
         });
         break;
       }
+      case "repo_update": {
+        if (!this.opts.repoRegistry?.updateRepo) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "REPO_ERROR",
+            message: "repository update not available",
+          });
+          return;
+        }
+        const updated = this.opts.repoRegistry.updateRepo(cmd.id, {
+          aliases: cmd.aliases,
+          description: cmd.description,
+        });
+        if (!updated) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "REPO_ERROR",
+            message: `repository not found: ${cmd.id}`,
+          });
+          return;
+        }
+        this.broadcastSnapshot();
+        this.sendEvent(ws, {
+          type: "notification",
+          level: "info",
+          title: "Repository updated",
+          body: updated.aliases?.length
+            ? `${updated.name} (aliases: ${updated.aliases.join(", ")})`
+            : updated.name,
+        });
+        break;
+      }
+      case "voice_target_set": {
+        this.pendingVoiceClarification = undefined;
+        const target = cmd.target.trim();
+        if (target.toLowerCase() === "meta") {
+          this.voiceTarget = "meta";
+          this.opts.sessionManager?.select("meta");
+          this.broadcastSnapshot();
+          this.sendEvent(ws, {
+            type: "notification",
+            level: "info",
+            title: "Voice target",
+            body: "Meta Coordinator",
+          });
+          return;
+        }
+        const repos = this.opts.repoRegistry?.list() ?? [];
+        const match = repos.find(
+          (r) => r.id === target || r.name.toLowerCase() === target.toLowerCase(),
+        );
+        if (!match) {
+          this.sendEvent(ws, {
+            type: "error",
+            code: "REPO_ERROR",
+            message: `voice target repository not found: ${target}`,
+          });
+          return;
+        }
+        this.voiceTarget = match.id;
+        if (this.opts.sessionManager) {
+          const bot = this.opts.sessionManager.getOrCreateRepoBot(match);
+          this.opts.sessionManager.select(bot.id);
+        }
+        this.broadcastSnapshot();
+        this.sendEvent(ws, {
+          type: "notification",
+          level: "info",
+          title: "Voice target",
+          body: match.name,
+        });
+        break;
+      }
       default:
         break;
+    }
+  }
+
+  private async dispatchRoutedChat(
+    text: string,
+    source: "text" | "voice",
+    explicitSessionId?: string,
+  ): Promise<void> {
+    const sessionManager = this.opts.sessionManager!;
+    const repoRegistry = this.opts.repoRegistry!;
+    const repos = repoRegistry.list();
+    const voicePrefix = (repo: RepoRecord) =>
+      `[Voice reply: start your first sentence with "In ${repo.name}," in crisp plain prose.]`;
+    const postMetaChat = (
+      role: "user" | "assistant",
+      body: string,
+      msgSource: "text" | "voice",
+    ) => {
+      const entry: ChatEntry = {
+        id: `${role === "user" ? "u" : "a"}-${randomUUID().slice(0, 8)}`,
+        sessionId: "meta",
+        role,
+        text: body,
+        source: msgSource,
+        ts: Date.now(),
+        ...(role === "assistant" ? { agentId: "meta", agentColor: "#E8965A" } : {}),
+        status: "final",
+      };
+      persistAndProjectChat(
+        this.opts.keel.store,
+        this.opts.keel.projections,
+        this.opts.keel.profileId,
+        entry,
+      );
+    };
+
+    if (source === "text") {
+      const parsed = parseTextRepoMentions(text, repos);
+      if (parsed.kind === "direct_meta") {
+        sessionManager.select("meta");
+        this.broadcastSnapshot();
+        if (parsed.strippedText) {
+          await sessionManager.sendMessage("meta", parsed.strippedText, "text");
+        }
+        return;
+      }
+      if (parsed.kind === "direct_repo") {
+        const bot = sessionManager.getOrCreateRepoBot(parsed.repo);
+        sessionManager.select(bot.id);
+        this.broadcastSnapshot();
+        if (parsed.strippedText) {
+          await sessionManager.sendMessage(bot.id, parsed.strippedText, "text");
+        }
+        return;
+      }
+      if (parsed.kind === "meta_with_targets") {
+        sessionManager.select("meta");
+        this.broadcastSnapshot();
+        const extra = formatResolvedTargetsContext(parsed.repos, (r) =>
+          sessionManager.repoBotSessionId(r.id),
+        );
+        await sessionManager.sendMessage("meta", parsed.text, "text", {
+          extraContext: extra || undefined,
+        });
+        return;
+      }
+      await sessionManager.sendMessage(
+        explicitSessionId ?? sessionManager.getActiveId(),
+        text,
+        "text",
+      );
+      return;
+    }
+
+    // Voice routing path (Option A): clarification follow-up -> slot switch -> sticky -> closed-set resolver + safety gate.
+    const pending = this.pendingVoiceClarification;
+    if (pending && Date.now() - pending.ts < 60_000) {
+      const resolved = resolveClarificationReply(text, pending.candidates, repos);
+      if (resolved === "cancel") {
+        this.pendingVoiceClarification = undefined;
+        sessionManager.select("meta");
+        this.broadcastSnapshot();
+        postMetaChat("user", text, "voice");
+        postMetaChat("assistant", "Okay, cancelled.", "text");
+        return;
+      }
+      if (resolved) {
+        const orig = pending.originalTranscript;
+        this.pendingVoiceClarification = undefined;
+        const bot = sessionManager.getOrCreateRepoBot(resolved);
+        sessionManager.select(bot.id);
+        this.broadcastSnapshot();
+        await sessionManager.sendMessage(bot.id, orig, "voice", {
+          promptPrefix: voicePrefix(resolved),
+        });
+        return;
+      }
+      this.pendingVoiceClarification = undefined;
+    } else if (pending) {
+      this.pendingVoiceClarification = undefined;
+    }
+
+    const decision = await routeVoiceTranscript({
+      transcript: text,
+      repos,
+      stickyTarget: this.voiceTarget,
+      activeRepoId: repoRegistry.getActive()?.id,
+      llmClassify: this.opts.voiceRepoClassifier,
+    });
+
+    switch (decision.kind) {
+      case "switch_meta": {
+        this.voiceTarget = "meta";
+        sessionManager.select("meta");
+        this.broadcastSnapshot();
+        if (decision.trailingCommand) {
+          await sessionManager.sendMessage("meta", decision.trailingCommand, "voice");
+        } else {
+          this.speakDirect("Target: Meta.");
+          this.broadcast({
+            type: "notification",
+            level: "info",
+            title: "Voice target",
+            body: "Meta Coordinator",
+          });
+        }
+        return;
+      }
+      case "switch_repo": {
+        this.voiceTarget = decision.repo.id;
+        const bot = sessionManager.getOrCreateRepoBot(decision.repo);
+        sessionManager.select(bot.id);
+        this.broadcastSnapshot();
+        if (decision.trailingCommand) {
+          await sessionManager.sendMessage(bot.id, decision.trailingCommand, "voice", {
+            promptPrefix: voicePrefix(decision.repo),
+          });
+        } else {
+          this.speakDirect(`Target: ${decision.repo.name}.`);
+          this.broadcast({
+            type: "notification",
+            level: "info",
+            title: "Voice target",
+            body: decision.repo.name,
+          });
+        }
+        return;
+      }
+      case "direct_repo": {
+        const bot = sessionManager.getOrCreateRepoBot(decision.repo);
+        sessionManager.select(bot.id);
+        this.broadcastSnapshot();
+        await sessionManager.sendMessage(bot.id, decision.command, "voice", {
+          promptPrefix: voicePrefix(decision.repo),
+        });
+        return;
+      }
+      case "meta_with_targets": {
+        sessionManager.select("meta");
+        this.broadcastSnapshot();
+        const extra = `${formatResolvedTargetsContext(decision.repos, (r) =>
+          sessionManager.repoBotSessionId(r.id),
+        )}\n[Voice Safety: start your first sentence by naming the target repositories.]`;
+        await sessionManager.sendMessage("meta", decision.command, "voice", {
+          extraContext: extra,
+        });
+        return;
+      }
+      case "clarify": {
+        this.pendingVoiceClarification = {
+          originalTranscript: text,
+          candidates: decision.candidates,
+          ts: Date.now(),
+        };
+        sessionManager.select("meta");
+        this.broadcastSnapshot();
+        postMetaChat("user", text, "voice");
+        postMetaChat("assistant", decision.question, "text");
+        return;
+      }
+      case "meta": {
+        sessionManager.select("meta");
+        this.broadcastSnapshot();
+        const slotted = sortReposForVoiceSlots(repos);
+        const manifestLine = slotted
+          .map(
+            (r, i) => `${i + 1}:${r.name}${r.aliases?.length ? ` (${r.aliases.join("/")})` : ""}`,
+          )
+          .join(", ");
+        const extra = manifestLine
+          ? `[Registered Repos: ${manifestLine}]\n[Voice Safety: if acting on a repository, start your first sentence with "In <repo-name>,"]`
+          : undefined;
+        await sessionManager.sendMessage("meta", decision.command, "voice", {
+          extraContext: extra,
+        });
+        return;
+      }
     }
   }
 

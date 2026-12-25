@@ -234,6 +234,31 @@ export function parseClientCommand(raw: unknown): ValidationResult<ClientCommand
         return { ok: false, error: "invalid repo_remove frame" };
       }
       return { ok: true, value: { type: "repo_remove", id: raw.id } };
+    case "repo_update":
+      if (
+        !isString(raw.id) ||
+        !raw.id.trim() ||
+        !isOptionalString(raw.description) ||
+        (raw.aliases !== undefined &&
+          raw.aliases !== null &&
+          (!Array.isArray(raw.aliases) || !raw.aliases.every((a) => typeof a === "string")))
+      ) {
+        return { ok: false, error: "invalid repo_update frame" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "repo_update",
+          id: raw.id,
+          ...(Array.isArray(raw.aliases) ? { aliases: raw.aliases as string[] } : {}),
+          ...(typeof raw.description === "string" ? { description: raw.description } : {}),
+        },
+      };
+    case "voice_target_set":
+      if (!isString(raw.target) || !raw.target.trim()) {
+        return { ok: false, error: "invalid voice_target_set frame" };
+      }
+      return { ok: true, value: { type: "voice_target_set", target: raw.target.trim() } };
     case "session_create":
       if (
         !isString(raw.agentKind) ||

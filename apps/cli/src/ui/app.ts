@@ -56,6 +56,14 @@ import { type KeelUiTheme, UI_THEMES } from "./theme.ts";
 class KeelAutocompleteProvider extends CombinedAutocompleteProvider {
   triggerCharacters = ["@", "~", "/"];
 
+  constructor(
+    commands: SlashCommand[],
+    basePath: string,
+    private readonly getMentionItems: (query: string) => AutocompleteItem[],
+  ) {
+    super(commands, basePath);
+  }
+
   override async getSuggestions(
     lines: string[],
     cursorLine: number,
@@ -65,10 +73,20 @@ class KeelAutocompleteProvider extends CombinedAutocompleteProvider {
     const currentLine = lines[cursorLine] ?? "";
     const textBeforeCursor = currentLine.slice(0, cursorCol);
     const trimmed = textBeforeCursor.trimStart();
+    const atMatch = textBeforeCursor.match(/(?:^|\s)(@[^\s]*)$/);
+    if (atMatch?.[1] && !trimmed.startsWith("/")) {
+      const atPrefix = atMatch[1];
+      const query = atPrefix.slice(1).toLowerCase();
+      const mentionItems = this.getMentionItems(query);
+      const fileRes = await super.getSuggestions(lines, cursorLine, cursorCol, options);
+      const seen = new Set(mentionItems.map((i) => i.value.toLowerCase()));
+      const fileItems = (fileRes?.items ?? []).filter((i) => !seen.has(i.value.toLowerCase()));
+      const merged = [...mentionItems, ...fileItems];
+      return merged.length > 0 ? { items: merged, prefix: atPrefix } : null;
+    }
     if (
       !options.force &&
       !trimmed.startsWith("/") &&
-      !/(?:^|\s)@[^\s]*$/.test(textBeforeCursor) &&
       !/(?:^|\s)(?:~\/|\.\/)[^\s]*$/.test(textBeforeCursor)
     ) {
       return null;
@@ -270,7 +288,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
       `${theme.secondary("Workspace:")} ${theme.text(state.workspaceDir)}${repo ? `   ${theme.secondary("Repo:")} ${theme.cyan(repo.name)}${repo.branch ? theme.muted(` (${repo.branch})`) : ""}` : ""}`,
       `${theme.secondary("Session:")}   ${theme.text(sess?.title ?? "Meta Coordinator")} ${theme.muted(`(${sess?.agentKind ?? "pi-durable"} · ${formatSessionModel(sess)})`)}`,
       "",
-      `${theme.muted("Type")} ${theme.primary("/")} ${theme.muted("commands ·")} ${theme.primary("@")} ${theme.muted("files ·")} ${theme.cyan("Ctrl+Q")} ${theme.muted("pair ·")} ${theme.cyan("Ctrl+T")} ${theme.muted("voice ·")} ${theme.cyan("Ctrl+R")} ${theme.muted("repos ·")} ${theme.cyan("Ctrl+K")} ${theme.muted("switch ·")} ${theme.cyan("Ctrl+P")} ${theme.muted("model ·")} ${theme.primary("/help")}`,
+      `${theme.muted("Type")} ${theme.primary("/")} ${theme.muted("commands ·")} ${theme.primary("@")} ${theme.muted("repos & files ·")} ${theme.cyan("Ctrl+Q")} ${theme.muted("pair ·")} ${theme.cyan("Ctrl+T")} ${theme.muted("voice ·")} ${theme.cyan("Ctrl+R")} ${theme.muted("repos ·")} ${theme.cyan("Ctrl+K")} ${theme.muted("switch ·")} ${theme.cyan("Ctrl+P")} ${theme.muted("model ·")} ${theme.primary("/help")}`,
     ];
     transcript.addChild(new Text(lines.join("\n"), 1, 1));
   };
@@ -442,7 +460,13 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     },
     {
       name: "repo",
-      description: "Open repo picker (switch, import, remove)",
+      description: "Browse repos or set phonetic voice aliases",
+      argumentHint: "[alias <repo> <a1,a2> | remove <id>]",
+      getArgumentCompletions: (prefix): AutocompleteItem[] =>
+        [
+          { value: "alias ", label: "alias", description: "Set voice aliases for a repo" },
+          { value: "remove ", label: "remove", description: "Remove a registered repo" },
+        ].filter((c) => c.label.startsWith(prefix.toLowerCase())),
     },
     {
       name: "open",
@@ -509,12 +533,21 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     },
     {
       name: "voice",
-      description: "Voice Mode & local TTS settings (Ctrl+T)",
-      argumentHint: "<on|off|auto|piper|kokoro|mute|unmute>",
-      getArgumentCompletions: (prefix): AutocompleteItem[] =>
-        ["on", "off", "auto", "piper", "kokoro", "mute", "unmute"]
-          .filter((v) => v.startsWith(prefix.toLowerCase()))
-          .map((v) => ({ value: v, label: v })),
+      description: "Voice Mode, target & local TTS settings (Ctrl+T)",
+      argumentHint: "<on|off|auto|piper|kokoro|mute|unmute|target <meta|repo>>",
+      getArgumentCompletions: (prefix): AutocompleteItem[] => {
+        const lower = prefix.toLowerCase();
+        if (lower.startsWith("target ")) {
+          const sub = lower.slice("target ".length);
+          const targets = ["meta", ...state.repos.map((r) => r.name)];
+          return targets
+            .filter((t) => t.toLowerCase().includes(sub))
+            .map((t) => ({ value: `target ${t}`, label: `target ${t}` }));
+        }
+        return ["on", "off", "auto", "piper", "kokoro", "mute", "unmute", "target "]
+          .filter((v) => v.startsWith(lower))
+          .map((v) => ({ value: v, label: v }));
+      },
     },
     {
       name: "theme",
@@ -561,11 +594,64 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     );
   };
 
+  const buildMentionItems = (query: string): AutocompleteItem[] => {
+    const items: AutocompleteItem[] = [];
+    const seen = new Set<string>();
+    const add = (it: AutocompleteItem) => {
+      const key = it.value.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      items.push(it);
+    };
+
+    const sortedRepos = [...state.repos].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+    );
+    for (const r of sortedRepos) {
+      const matches =
+        !query ||
+        r.name.toLowerCase().includes(query) ||
+        (r.aliases?.some((a) => a.toLowerCase().includes(query)) ?? false);
+      if (matches) {
+        const meta = [r.branch, r.description ?? r.path].filter(Boolean).join(" · ");
+        add({
+          value: `@${r.name}`,
+          label: `@${r.name} [repo]`,
+          description: meta,
+        });
+      }
+    }
+
+    for (const s of state.sessions) {
+      if (!s.worktreeBranch) continue;
+      const targetName = s.repoName ?? s.title;
+      if (!query || `${targetName} ${s.worktreeBranch}`.toLowerCase().includes(query)) {
+        add({
+          value: `@${targetName}`,
+          label: `@${targetName} [worktree: ${s.worktreeBranch}]`,
+          description: s.cwd,
+        });
+      }
+    }
+
+    if (!query || "meta".includes(query)) {
+      add({
+        value: "@meta",
+        label: "@meta [coordinator]",
+        description: "Meta Coordinator (pi-durable)",
+      });
+    }
+
+    return items;
+  };
+
   const refreshAutocomplete = (): void => {
     const cwd = activeCwd();
     if (cwd === lastAutocompleteCwd) return;
     lastAutocompleteCwd = cwd;
-    editor.setAutocompleteProvider(new KeelAutocompleteProvider(buildSlashCommands(), cwd));
+    editor.setAutocompleteProvider(
+      new KeelAutocompleteProvider(buildSlashCommands(), cwd, buildMentionItems),
+    );
   };
 
   const openPairQr = async (): Promise<void> => {
@@ -1007,6 +1093,14 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
       case "/repos":
         if (rest[0] === "remove" && rest[1]) {
           send({ type: "repo_remove", id: rest[1] });
+        } else if (rest[0] === "alias" && rest[1]) {
+          const targetRepo = rest[1];
+          const rawAliases = rest.slice(2).join(",").trim();
+          const aliases = rawAliases
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          send({ type: "repo_update", id: targetRepo, aliases });
         } else {
           openRepoPicker();
         }
@@ -1080,7 +1174,10 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         send({ type: "session_compact", sessionId: state.activeSessionId });
         return;
       case "/voice":
-        if (argStr === "mute" || argStr === "off") send({ type: "voice_config", muted: true });
+        if (rest[0] === "target" && rest[1]) {
+          send({ type: "voice_target_set", target: rest.slice(1).join(" ").trim() });
+        } else if (argStr === "mute" || argStr === "off")
+          send({ type: "voice_config", muted: true });
         else if (argStr === "unmute" || argStr === "on")
           send({ type: "voice_config", muted: false });
         else if (argStr === "auto" || argStr === "piper" || argStr === "kokoro") {

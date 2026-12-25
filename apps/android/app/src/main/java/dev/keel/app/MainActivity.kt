@@ -412,6 +412,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
               pendingDecisions = state.pendingApprovals.size,
               textMode = textMode,
               draft = draft,
+              repos = state.repos,
               onSelectTab = { activeTab = it },
               onToggleTextMode = { textMode = it },
               onDraftChange = { draft = it },
@@ -478,6 +479,11 @@ private fun KeelAppRoot(store: ConnectionsStore) {
           ttsMuted = state.ttsMuted,
           lastAssistantReply = state.chat.lastOrNull { it.role == "assistant" }?.text,
           pendingApprovalSummary = topApr?.actionSummary,
+          repos = state.repos,
+          voiceTarget = state.voiceTarget,
+          onSelectVoiceTarget = { target ->
+            client.send(ClientCommandDto.VoiceTargetSet(target = target))
+          },
           onApproveQuick = {
             if (topApr != null) {
               client.send(ClientCommandDto.ApprovalDecide(approvalId = topApr.id, decision = "approved"))

@@ -115,6 +115,8 @@ export function buildGoldenVectors(): GoldenVectors {
     name: "keel",
     path: "/workspace/keel",
     branch: "main",
+    aliases: ["kiel"],
+    description: "Event-driven multi-agent control-plane framework",
     active: true,
     addedAt: 1766500000000,
   };
@@ -187,6 +189,7 @@ export function buildGoldenVectors(): GoldenVectors {
     workspaceDir: "/workspace",
     repos: [sampleRepo],
     voiceReady: true,
+    voiceTarget: "meta",
     activeSessionId: "meta",
     sessions: [sampleSession],
     models: [sampleModel, sampleWorkerModel],
@@ -246,6 +249,13 @@ export function buildGoldenVectors(): GoldenVectors {
     { type: "repo_import", path: "/workspace/keel", alias: "keel", activate: true },
     { type: "repo_open", idOrPath: "keel" },
     { type: "repo_remove", id: "repo-keel-1" },
+    {
+      type: "repo_update",
+      id: "repo-keel-1",
+      aliases: ["kiel"],
+      description: "Event-driven multi-agent control-plane framework",
+    },
+    { type: "voice_target_set", target: "meta" },
     {
       type: "session_create",
       agentKind: "agy",

@@ -23,6 +23,7 @@ import type {
   ChatEntry,
   ExecutionMode,
   MessageSource,
+  RepoRecord,
   SessionRecord,
   ThinkingEffort,
 } from "@keel/protocol";
@@ -180,6 +181,54 @@ export class SessionManager {
 
   getActive(): SessionRecord {
     return this.get(this.activeSessionId) ?? { ...this.ensureMetaSession() };
+  }
+
+  repoBotSessionId(repoId: string): string {
+    return `bot-${repoId}`;
+  }
+
+  getOrCreateRepoBot(repo: RepoRecord): SessionRecord {
+    const id = this.repoBotSessionId(repo.id);
+    const existing = this.sessions.get(id);
+    if (existing) {
+      let dirty = false;
+      if (existing.cwd !== repo.path) {
+        existing.cwd = repo.path;
+        dirty = true;
+      }
+      if (existing.repoName !== repo.name || existing.title !== `@${repo.name}`) {
+        existing.repoName = repo.name;
+        existing.title = `@${repo.name}`;
+        dirty = true;
+      }
+      if (dirty) {
+        existing.updatedAt = Date.now();
+        this.save();
+        this.emitChange();
+      }
+      return { ...existing };
+    }
+    const now = Date.now();
+    const agentKind = this.opts.hostConfig.defaultAgent ?? "pi";
+    const rec: SessionRecord = {
+      id,
+      title: `@${repo.name}`,
+      agentKind,
+      modelId: this.defaultModelForAgent(agentKind),
+      thinkingLevel: this.opts.hostConfig.defaultThinkingLevel ?? "off",
+      mode: this.opts.hostConfig.defaultMode ?? "accept-edits",
+      repoId: repo.id,
+      repoName: repo.name,
+      cwd: repo.path,
+      status: "idle",
+      statusText: "",
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.sessions.set(id, rec);
+    this.save();
+    this.emitChange();
+    return { ...rec };
   }
 
   list(): SessionRecord[] {
@@ -352,9 +401,10 @@ export class SessionManager {
     sessionId: string,
     text: string,
     source: MessageSource = "text",
+    opts?: { extraContext?: string; promptPrefix?: string },
   ): Promise<void> {
     if (sessionId === "meta") {
-      await this.opts.keel.submitUserMessage(text, source);
+      await this.opts.keel.submitUserMessage(text, source, opts?.extraContext);
       return;
     }
     const rec = this.sessions.get(sessionId);
@@ -378,10 +428,12 @@ export class SessionManager {
       userEntry,
     );
 
+    const agentPrompt = opts?.promptPrefix ? `${opts.promptPrefix}\n\n${text}` : text;
+
     const existingHandle = this.handles.get(sessionId);
     if (existingHandle) {
       this.setStatus(sessionId, "thinking", "thinking…");
-      await existingHandle.adapter.send(existingHandle.handleId, text);
+      await existingHandle.adapter.send(existingHandle.handleId, agentPrompt);
       return;
     }
 
@@ -400,7 +452,7 @@ export class SessionManager {
       taskId: rec.taskId ?? sessionId,
       rootTaskId: rec.taskId ?? sessionId,
       cwd: rec.cwd,
-      prompt: text,
+      prompt: agentPrompt,
       model: modelArg,
       mode: rec.mode === "plan" ? "plan" : "accept-edits",
       onEvent: (ev) => {

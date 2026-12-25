@@ -147,6 +147,18 @@
       "id": "repo-keel-1"
     },
     {
+      "type": "repo_update",
+      "id": "repo-keel-1",
+      "aliases": [
+        "kiel"
+      ],
+      "description": "Event-driven multi-agent control-plane framework"
+    },
+    {
+      "type": "voice_target_set",
+      "target": "meta"
+    },
+    {
       "type": "session_create",
       "agentKind": "agy",
       "repoIdOrPath": "keel",
@@ -314,11 +326,16 @@
             "name": "keel",
             "path": "/workspace/keel",
             "branch": "main",
+            "aliases": [
+              "kiel"
+            ],
+            "description": "Event-driven multi-agent control-plane framework",
             "active": true,
             "addedAt": 1766500000000
           }
         ],
         "voiceReady": true,
+        "voiceTarget": "meta",
         "activeSessionId": "meta",
         "sessions": [
           {
@@ -486,11 +503,16 @@
             "name": "keel",
             "path": "/workspace/keel",
             "branch": "main",
+            "aliases": [
+              "kiel"
+            ],
+            "description": "Event-driven multi-agent control-plane framework",
             "active": true,
             "addedAt": 1766500000000
           }
         ],
         "voiceReady": true,
+        "voiceTarget": "meta",
         "activeSessionId": "meta",
         "sessions": [
           {

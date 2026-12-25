@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
+import dev.keel.app.protocol.RepoRecordDto
 import dev.keel.app.ui.theme.KeelIcons
 import dev.keel.app.ui.theme.LocalKeelSemantics
 import dev.keel.app.ui.theme.MorphPolygonShape
@@ -69,6 +72,9 @@ fun VoiceStageOverlay(
   ttsMuted: Boolean,
   lastAssistantReply: String?,
   pendingApprovalSummary: String?,
+  repos: List<RepoRecordDto> = emptyList(),
+  voiceTarget: String = "meta",
+  onSelectVoiceTarget: (String) -> Unit = {},
   onApproveQuick: () -> Unit,
   onToggleMode: (String) -> Unit,
   onToggleMute: () -> Unit,
@@ -80,6 +86,12 @@ fun VoiceStageOverlay(
 ) {
   val cs = MaterialTheme.colorScheme
   val sem = LocalKeelSemantics.current
+  val slottedRepos = remember(repos) {
+    repos.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+  }
+  val pinnedRepo = remember(slottedRepos, voiceTarget) {
+    if (voiceTarget == "meta") null else slottedRepos.firstOrNull { it.id == voiceTarget }
+  }
   val orbColor = when {
     voice.state == "reconnecting" || voice.state == "connecting" -> sem.amber
     !voice.error.isNullOrBlank() -> sem.amber
@@ -162,6 +174,48 @@ fun VoiceStageOverlay(
       }
     }
 
+    if (slottedRepos.isNotEmpty()) {
+      Spacer(Modifier.height(12.dp))
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        val metaSelected = voiceTarget == "meta" || pinnedRepo == null
+        Surface(
+          onClick = { onSelectVoiceTarget("meta") },
+          shape = CircleShape,
+          color = if (metaSelected) cs.primary else cs.surfaceContainerHigh,
+        ) {
+          Text(
+            text = "Meta",
+            style = MaterialTheme.typography.labelMediumEmphasized,
+            color = if (metaSelected) cs.onPrimary else cs.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+          )
+        }
+        slottedRepos.forEachIndexed { idx, repo ->
+          val selected = repo.id == voiceTarget
+          Surface(
+            onClick = { onSelectVoiceTarget(repo.id) },
+            shape = CircleShape,
+            color = if (selected) cs.primary else cs.surfaceContainerHigh,
+          ) {
+            Text(
+              text = "${idx + 1} ${repo.name}",
+              style = MaterialTheme.typography.labelMediumEmphasized,
+              color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+              maxLines = 1,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            )
+          }
+        }
+      }
+    }
+
     Spacer(Modifier.weight(1f))
 
     // Expressive Shape-Morphing Acoustic Orb
@@ -224,7 +278,13 @@ fun VoiceStageOverlay(
     } else {
       buildAnnotatedString {
         withStyle(SpanStyle(color = cs.onSurfaceVariant)) {
-          append("Speak naturally — say what you want built or checked.")
+          append(
+            if (pinnedRepo != null) {
+              "Speaking directly to ${pinnedRepo.name} — tap Meta or say \"back to Meta\"."
+            } else {
+              "Speak naturally — say what you want built or checked."
+            },
+          )
         }
       }
     }
