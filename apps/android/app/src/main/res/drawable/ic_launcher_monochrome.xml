@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="108dp"
+  android:height="108dp"
+  android:viewportWidth="108"
+  android:viewportHeight="108">
+  <!-- Material You monochrome silhouette inside 66dp safe zone -->
+  <path
+    android:fillColor="#FFFFFFFF"
+    android:pathData="M51.6,24.32 L27.44,48.48 L51.6,83.68 L51.6,62.72 L41.84,48.48 L51.6,38.72 Z M56.4,24.32 L80.56,48.48 L56.4,83.68 L56.4,62.72 L66.16,48.48 L56.4,38.72 Z M54,41.76 L60.72,48.48 L54,58.24 L47.28,48.48 Z" />
+</vector>

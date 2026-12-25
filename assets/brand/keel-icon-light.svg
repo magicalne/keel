@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <!-- Porcelain Light M3 Expressive tonal tile surface -->
+    <linearGradient id="bg-porcelain" x1="128" y1="64" x2="896" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="52%" stop-color="#F2F6FC" />
+      <stop offset="100%" stop-color="#E3EBF6" />
+    </linearGradient>
+
+    <!-- Subtle sky-cyan ambient tint -->
+    <radialGradient id="ambient-sky" cx="460" cy="400" r="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.14" />
+      <stop offset="60%" stop-color="#38BDF8" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#F2F6FC" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle crisp border rim -->
+    <linearGradient id="tile-rim-light" x1="128" y1="64" x2="896" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CBD5E1" stop-opacity="0.90" />
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.65" />
+    </linearGradient>
+
+    <!-- Port (Left) Keel Blade — Vivid Marine Cyan -->
+    <linearGradient id="blade-port-light" x1="220" y1="160" x2="480" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="45%" stop-color="#0284C7" />
+      <stop offset="100%" stop-color="#0369A1" />
+    </linearGradient>
+
+    <!-- Starboard (Right) Keel Blade — Deep Slate-Cobalt -->
+    <linearGradient id="blade-starboard-light" x1="560" y1="160" x2="800" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7" />
+      <stop offset="48%" stop-color="#0C4A6E" />
+      <stop offset="100%" stop-color="#141923" />
+    </linearGradient>
+
+    <!-- Control-Plane Core — Burnished Copper / Amber -->
+    <linearGradient id="core-copper-light" x1="440" y1="360" x2="584" y2="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F3AD72" />
+      <stop offset="48%" stop-color="#E8965A" />
+      <stop offset="100%" stop-color="#B85D1E" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded-square Porcelain tile -->
+  <rect x="0" y="0" width="1024" height="1024" rx="224" ry="224" fill="url(#bg-porcelain)" />
+  <rect x="0" y="0" width="1024" height="1024" rx="224" ry="224" fill="url(#ambient-sky)" />
+  <rect x="3" y="3" width="1018" height="1018" rx="221" ry="221" stroke="url(#tile-rim-light)" stroke-width="6" />
+
+  <!-- Port (Left) Keel Fin -->
+  <path d="M 482 138 L 180 440 L 482 880 L 482 618 L 360 440 L 482 318 Z" fill="url(#blade-port-light)" />
+  <path d="M 482 138 L 180 440 L 360 440 L 482 318 Z" fill="#E0F2FE" fill-opacity="0.22" />
+
+  <!-- Starboard (Right) Keel Fin -->
+  <path d="M 542 138 L 844 440 L 542 880 L 542 618 L 664 440 L 542 318 Z" fill="url(#blade-starboard-light)" />
+  <path d="M 664 440 L 844 440 L 542 880 L 542 618 Z" fill="#0E1117" fill-opacity="0.18" />
+
+  <!-- Warm Copper / Amber Control-Plane Diamond Core -->
+  <path d="M 512 356 L 596 440 L 512 562 L 428 440 Z" fill="url(#core-copper-light)" />
+  <path d="M 512 356 L 512 440 L 428 440 Z" fill="#FFF7ED" fill-opacity="0.32" />
+  <path d="M 512 440 L 596 440 L 512 562 Z" fill="#6B310B" fill-opacity="0.22" />
+</svg>

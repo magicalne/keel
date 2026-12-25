@@ -17,6 +17,7 @@ import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import dev.keel.app.KeelApplication
 import dev.keel.app.MainActivity
+import dev.keel.app.R
 
 /**
  * Foreground microphone service keeping live voice and LAN sockets alive when
@@ -153,7 +154,7 @@ class KeelVoiceService : Service() {
     return Notification.Builder(this, CHANNEL_ID)
       .setContentTitle("Keel Live Voice")
       .setContentText(statusText)
-      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+      .setSmallIcon(R.drawable.ic_stat_keel)
       .setContentIntent(openPending)
       .setOngoing(true)
       .addAction(

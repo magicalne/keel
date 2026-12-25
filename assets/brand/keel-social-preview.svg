@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" fill="none">
+  <defs>
+    <!-- Obsidian Dark canvas -->
+    <linearGradient id="sp-bg" x1="0" y1="0" x2="1280" y2="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141923" />
+      <stop offset="55%" stop-color="#0E1117" />
+      <stop offset="100%" stop-color="#090C11" />
+    </linearGradient>
+
+    <!-- Ambient glows -->
+    <radialGradient id="sp-glow-cyan" cx="300" cy="310" r="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.20" />
+      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#0E1117" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="sp-glow-copper" cx="980" cy="480" r="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E8965A" stop-opacity="0.12" />
+      <stop offset="60%" stop-color="#E8965A" stop-opacity="0.02" />
+      <stop offset="100%" stop-color="#0E1117" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Elevated badge surface -->
+    <linearGradient id="sp-tile" x1="120" y1="160" x2="430" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A2231" />
+      <stop offset="50%" stop-color="#141923" />
+      <stop offset="100%" stop-color="#0E1117" />
+    </linearGradient>
+    <linearGradient id="sp-tile-stroke" x1="120" y1="160" x2="440" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.40" />
+      <stop offset="50%" stop-color="#2B3444" stop-opacity="0.70" />
+      <stop offset="100%" stop-color="#E8965A" stop-opacity="0.32" />
+    </linearGradient>
+
+    <!-- Emblem gradients -->
+    <linearGradient id="sp-port" x1="220" y1="160" x2="480" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" />
+      <stop offset="42%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+    <linearGradient id="sp-starboard" x1="560" y1="160" x2="800" y2="860" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="45%" stop-color="#0EA5E9" />
+      <stop offset="100%" stop-color="#1E4E79" />
+    </linearGradient>
+    <linearGradient id="sp-copper" x1="440" y1="360" x2="584" y2="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7C28E" />
+      <stop offset="48%" stop-color="#E8965A" />
+      <stop offset="100%" stop-color="#C26A2D" />
+    </linearGradient>
+
+    <!-- Horizontal accent rule -->
+    <linearGradient id="sp-rule" x1="504" y1="0" x2="1120" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.65" />
+      <stop offset="40%" stop-color="#E8965A" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#2B3444" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1280" height="640" fill="url(#sp-bg)" />
+  <rect width="1280" height="640" fill="url(#sp-glow-cyan)" />
+  <rect width="1280" height="640" fill="url(#sp-glow-copper)" />
+
+  <!-- Subtle architectural horizon & meridian guide lines -->
+  <g stroke="#2B3444" stroke-opacity="0.32" stroke-width="1">
+    <line x1="0" y1="320" x2="1280" y2="320" />
+    <line x1="276" y1="0" x2="276" y2="640" />
+    <line x1="0" y1="112" x2="1280" y2="112" stroke-opacity="0.18" />
+    <line x1="0" y1="528" x2="1280" y2="528" stroke-opacity="0.18" />
+  </g>
+
+  <!-- Subtle compass tick accents -->
+  <g stroke="#38BDF8" stroke-opacity="0.35" stroke-width="2" stroke-linecap="round">
+    <line x1="64" y1="64" x2="88" y2="64" />
+    <line x1="64" y1="64" x2="64" y2="88" />
+    <line x1="1216" y1="64" x2="1192" y2="64" />
+    <line x1="1216" y1="64" x2="1216" y2="88" />
+    <line x1="64" y1="576" x2="88" y2="576" />
+    <line x1="64" y1="576" x2="64" y2="552" />
+    <line x1="1216" y1="576" x2="1192" y2="576" />
+    <line x1="1216" y1="576" x2="1216" y2="552" />
+  </g>
+
+  <!-- Left: Elevated Keel App Icon Tile (312x312 centered at x=276, y=320) -->
+  <rect x="120" y="164" width="312" height="312" rx="68" ry="68" fill="url(#sp-tile)" stroke="url(#sp-tile-stroke)" stroke-width="2.5" />
+  <g transform="translate(120, 164) scale(0.3046875)">
+    <path d="M 482 138 L 180 440 L 482 880 L 482 618 L 360 440 L 482 318 Z" fill="url(#sp-port)" />
+    <path d="M 482 138 L 180 440 L 360 440 L 482 318 Z" fill="#E0F2FE" fill-opacity="0.22" />
+    <path d="M 542 138 L 844 440 L 542 880 L 542 618 L 664 440 L 542 318 Z" fill="url(#sp-starboard)" />
+    <path d="M 664 440 L 844 440 L 542 880 L 542 618 Z" fill="#0B1320" fill-opacity="0.24" />
+    <path d="M 512 356 L 596 440 L 512 562 L 428 440 Z" fill="url(#sp-copper)" />
+    <path d="M 512 356 L 512 440 L 428 440 Z" fill="#FFF3E6" fill-opacity="0.30" />
+    <path d="M 512 440 L 596 440 L 512 562 Z" fill="#6B310B" fill-opacity="0.22" />
+  </g>
+
+  <!-- Right: Typography & Architecture Pills -->
+  <g>
+    <!-- Eyebrow label -->
+    <text
+      x="504"
+      y="206"
+      fill="#38BDF8"
+      font-family="'JetBrainsMono Nerd Font', 'DejaVu Sans Mono', monospace"
+      font-size="18"
+      font-weight="600"
+      letter-spacing="3.5"
+    >CONTROL PLANE &amp; VOICE-FIRST ADE</text>
+
+    <!-- Wordmark -->
+    <text
+      x="500"
+      y="302"
+      fill="#F1F5F9"
+      font-family="'Cantarell', 'Liberation Sans', 'DejaVu Sans', sans-serif"
+      font-size="108"
+      font-weight="700"
+      letter-spacing="-2.5"
+    >Keel</text>
+
+    <!-- Accent hairline -->
+    <rect x="504" y="330" width="620" height="2.5" rx="1.25" fill="url(#sp-rule)" />
+
+    <!-- Tagline -->
+    <text
+      x="504"
+      y="382"
+      fill="#C4CEDE"
+      font-family="'Cantarell', 'Liberation Sans', 'DejaVu Sans', sans-serif"
+      font-size="27"
+      font-weight="400"
+    >Event-driven, durable multi-agent orchestration</text>
+    <text
+      x="504"
+      y="418"
+      fill="#8D9BB0"
+      font-family="'Cantarell', 'Liberation Sans', 'DejaVu Sans', sans-serif"
+      font-size="23"
+      font-weight="400"
+    >Tonal PC CLI · Material 3 Android · Local Voice I/O</text>
+
+    <!-- Tonal M3 Pills -->
+    <g transform="translate(504, 456)">
+      <!-- Pill 1 -->
+      <rect x="0" y="0" width="174" height="44" rx="22" fill="#171E2B" stroke="#2B3444" stroke-width="1.5" />
+      <circle cx="22" cy="22" r="5" fill="#38BDF8" />
+      <text
+        x="38"
+        y="28"
+        fill="#E2E8F0"
+        font-family="'JetBrainsMono Nerd Font', 'DejaVu Sans Mono', monospace"
+        font-size="16"
+        font-weight="500"
+      >Durable Core</text>
+
+      <!-- Pill 2 -->
+      <rect x="190" y="0" width="186" height="44" rx="22" fill="#171E2B" stroke="#2B3444" stroke-width="1.5" />
+      <circle cx="212" cy="22" r="5" fill="#E8965A" />
+      <text
+        x="228"
+        y="28"
+        fill="#E2E8F0"
+        font-family="'JetBrainsMono Nerd Font', 'DejaVu Sans Mono', monospace"
+        font-size="16"
+        font-weight="500"
+      >Multi-Runtime</text>
+
+      <!-- Pill 3 -->
+      <rect x="392" y="0" width="184" height="44" rx="22" fill="#171E2B" stroke="#2B3444" stroke-width="1.5" />
+      <circle cx="414" cy="22" r="5" fill="#38BDF8" />
+      <text
+        x="430"
+        y="28"
+        fill="#E2E8F0"
+        font-family="'JetBrainsMono Nerd Font', 'DejaVu Sans Mono', monospace"
+        font-size="16"
+        font-weight="500"
+      >LAN Voice I/O</text>
+    </g>
+  </g>
+</svg>
