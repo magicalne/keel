@@ -58,7 +58,10 @@ function slugify(raw: string): string {
 }
 
 function summarizePreview(raw: string, max = 110): string {
-  const flat = raw.replace(/\s+/g, " ").trim();
+  const flat = raw
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!flat) return "";
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
@@ -283,9 +286,12 @@ export class SessionManager {
     target.unreadCount = 0;
     target.updatedAt = Date.now();
     if (prevId !== "meta" && sessionId === "meta") {
-      const act = this.lastDirectActivity.get(prevId);
+      const act =
+        this.lastDirectActivity.get(prevId) ??
+        [...this.lastDirectActivity.values()].sort((a, b) => b.ts - a.ts)[0];
       if (act) {
         this.lastReturnedNote = summarizePreview(`Synced from ${act.label}: ${act.summary}`, 140);
+        this.lastDirectActivity.clear();
       }
     }
     this.save();
@@ -540,7 +546,7 @@ export class SessionManager {
       ...(opts.worktreeBranch ? { worktreeBranch: opts.worktreeBranch } : {}),
       ...(opts.worktreePath ? { worktreePath: opts.worktreePath } : {}),
       taskId: opts.taskId,
-      status: "running" as AgentRunState,
+      status: "working",
       statusText: "spawned",
       lastMessagePreview: preview,
       lastMessageAt: now,

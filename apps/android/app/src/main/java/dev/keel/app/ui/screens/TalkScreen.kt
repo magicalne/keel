@@ -239,7 +239,8 @@ fun TalkScreen(
           Column(
             modifier = Modifier
               .fillMaxWidth()
-              .clickable(enabled = repoId != null) { siblingMenuOpen = true },
+              .clickable(enabled = repoId != null) { siblingMenuOpen = true }
+              .semantics { contentDescription = "Switch worktree or branch" },
           ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Box(
@@ -265,6 +266,7 @@ fun TalkScreen(
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
               )
               if (repoId != null) {
                 Icon(

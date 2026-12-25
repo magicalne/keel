@@ -8,13 +8,20 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createKeel } from "@keel/core";
 import { KeelDaemon, SessionManager, loadOrCreateHostConfig } from "@keel/daemon";
 import { RepoRegistry } from "@keel/workspace-worktree";
+
+function saveSnap(name: string, content: string): void {
+  const dir = process.env.KEEL_CLI_SNAP_DIR;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), content, "utf8");
+}
 
 function tmux(...args: string[]): string {
   return execFileSync("tmux", args, { encoding: "utf8" });
@@ -66,7 +73,7 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
 
   const hostConfig = loadOrCreateHostConfig(dataDir);
   const repoRegistry = new RepoRegistry({ dataDir, workspaceDir: wsDir });
-  await repoRegistry.importRepo(repoDir, { alias: "demo", activate: true });
+  const demoRepo = await repoRegistry.importRepo(repoDir, { alias: "demo", activate: true });
 
   const keel = createKeel({ profileId: "personal-ade", sqlitePath: ":memory:" });
   await keel.start();
@@ -87,6 +94,22 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
     metaModel: { provider: "anthropic", modelId: "claude-haiku-4-5" },
     repoRegistry,
     onChange: () => daemonRef.current?.broadcastSnapshot(),
+  });
+  const wtSess = sessionManager.registerWorkerSession({
+    taskId: "t-cli-wt-1",
+    title: "Implement token refresh",
+    agentKind: "agy",
+    cwd: repoDir,
+    modelId: "gemini-helium-low",
+    worktreeBranch: "feat/auth-refresh",
+    worktreePath: repoDir,
+    repoId: demoRepo.id,
+    repoName: demoRepo.name,
+    prompt: "Implement token refresh",
+  });
+  sessionManager.recordSessionActivity(wtSess.id, {
+    diffSummary: "+8 -2",
+    unreadDelta: 1,
   });
   const daemon = new KeelDaemon({
     keel,
@@ -134,56 +157,54 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
       ],
     },
     onChat: async (text) => {
-      keel.store.upsertChatEntry("personal-ade", {
+      const activeId = sessionManager.getActiveId();
+      const userEntry = {
         id: `u-${Date.now()}`,
-        sessionId: sessionManager.getActiveId(),
-        role: "user",
+        sessionId: activeId,
+        role: "user" as const,
         text,
-        source: "text",
+        source: "text" as const,
         ts: Date.now(),
-        status: "final",
-      });
-      keel.projections.publish({
-        type: "chat_final",
-        entry: {
-          id: `u-${Date.now()}`,
-          sessionId: sessionManager.getActiveId(),
-          role: "user",
-          text,
-          source: "text",
-          ts: Date.now(),
-          status: "final",
-        },
-      });
+        status: "final" as const,
+      };
+      keel.store.upsertChatEntry("personal-ade", userEntry);
+      keel.projections.publish({ type: "chat_final", entry: userEntry });
       const replyId = `a-${Date.now()}`;
       keel.projections.publish({
         type: "chat_delta",
         id: replyId,
         delta: "**Ack:** ",
         role: "assistant",
-        agentId: "meta",
-        sessionId: sessionManager.getActiveId(),
+        agentId: activeId === "meta" ? "meta" : "agy",
+        sessionId: activeId,
       });
       keel.projections.publish({
         type: "chat_delta",
         id: replyId,
         delta: text,
         role: "assistant",
-        agentId: "meta",
-        sessionId: sessionManager.getActiveId(),
+        agentId: activeId === "meta" ? "meta" : "agy",
+        sessionId: activeId,
       });
-      const reply = {
-        id: replyId,
-        sessionId: sessionManager.getActiveId(),
-        role: "assistant" as const,
-        text: `**Ack:** ${text}`,
-        source: "text" as const,
-        ts: Date.now(),
-        agentId: "meta",
-        status: "final" as const,
-      };
-      keel.store.upsertChatEntry("personal-ade", reply);
-      keel.projections.publish({ type: "chat_final", entry: reply });
+      if (activeId !== "meta") {
+        sessionManager.recordWorkerEvent(activeId, {
+          type: "final",
+          text: `**Ack:** ${text}`,
+        });
+      } else {
+        const reply = {
+          id: replyId,
+          sessionId: activeId,
+          role: "assistant" as const,
+          text: `**Ack:** ${text}`,
+          source: "text" as const,
+          ts: Date.now(),
+          agentId: "meta",
+          status: "final" as const,
+        };
+        keel.store.upsertChatEntry("personal-ade", reply);
+        keel.projections.publish({ type: "chat_final", entry: reply });
+      }
     },
   });
   daemonRef.current = daemon;
@@ -212,13 +233,27 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
     if (!boot.includes("Keel ADE") || !boot.includes("Run migration?")) {
       throw new Error(`Boot frame missing banner or approval at ${cols}x${rows}:\n${boot}`);
     }
+    saveSnap(`cli-${cols}x${rows}-01-boot.txt`, boot);
 
     // 1. Live `/` autocomplete popup
     tmux("send-keys", "-t", session, "/");
-    const acPane = await waitForPane(session, "pair");
+    const acPane = await waitForPane(session, "Show scannable Android");
     if (!acPane.includes("pair") || !acPane.includes("model")) {
       throw new Error(`Autocomplete popup missing commands at ${cols}x${rows}:\n${acPane}`);
     }
+    saveSnap(`cli-${cols}x${rows}-02-slash-ac.txt`, acPane);
+    tmux("send-keys", "-t", session, "Escape");
+    await Bun.sleep(100);
+    tmux("send-keys", "-t", session, "BSpace");
+    await Bun.sleep(100);
+
+    // 1b. Live `@` repo bot autocomplete popup
+    tmux("send-keys", "-t", session, "@");
+    const atPane = await waitForPane(session, "@demo [repo]");
+    if (!atPane.includes("@demo [repo]") || !atPane.includes("@meta [coordinator]")) {
+      throw new Error(`@ autocomplete missing repo bots at ${cols}x${rows}:\n${atPane}`);
+    }
+    saveSnap(`cli-${cols}x${rows}-03-at-ac.txt`, atPane);
     tmux("send-keys", "-t", session, "Escape");
     await Bun.sleep(100);
     tmux("send-keys", "-t", session, "BSpace");
@@ -239,10 +274,54 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
     if (!qrPane.includes("?pair=") || !/[▄▀█]/.test(qrPane) || !qrPane.includes("Pair Android")) {
       throw new Error(`/pair missing QR code at ${cols}x${rows}:\n${qrPane}`);
     }
+    saveSnap(`cli-${cols}x${rows}-04-pair-qr.txt`, qrPane);
     if (rows >= 28) {
       tmux("send-keys", "-t", session, "Escape");
       await Bun.sleep(150);
     }
+
+    // 3b. Ctrl+K opens hierarchical Orca 3-level Chats & Worktree Tree picker
+    tmux("send-keys", "-t", session, "C-k");
+    const treePane = await waitForPane(session, "Chats & Worktree Tree");
+    if (
+      !treePane.includes("Chats & Worktree Tree") ||
+      !treePane.includes("Meta Coordinator") ||
+      !treePane.includes("demo  #main") ||
+      !treePane.includes("feat/auth-refresh") ||
+      !treePane.includes("New worktree in demo")
+    ) {
+      throw new Error(`Ctrl+K tree picker missing hierarchy at ${cols}x${rows}:\n${treePane}`);
+    }
+    saveSnap(`cli-${cols}x${rows}-05-tree-picker.txt`, treePane);
+
+    // Select `↳ feat/auth-refresh` (Meta -> demo #main -> feat/auth-refresh)
+    tmux("send-keys", "-t", session, "Down", "Down", "Enter");
+    const wtPane = await waitForPane(session, "feat/auth-refresh");
+    if (!wtPane.includes("Cut into") || !wtPane.includes("Ctrl+B back")) {
+      throw new Error(`Worktree cut-in missing divider or lineage at ${cols}x${rows}:\n${wtPane}`);
+    }
+    saveSnap(`cli-${cols}x${rows}-06-worktree-chat.txt`, wtPane);
+
+    // Steer worker in worktree chat, then pop back to Meta with Ctrl+B
+    tmux("send-keys", "-t", session, "add unit test", "Enter");
+    await waitForPane(session, "Ack: add unit test");
+    tmux("send-keys", "-t", session, "C-b");
+    const backMetaPane = await waitForPane(session, "Returned to Meta");
+    if (!backMetaPane.includes("Returned to Meta") || !backMetaPane.includes("Meta")) {
+      throw new Error(
+        `Ctrl+B did not return to Meta with divider at ${cols}x${rows}:\n${backMetaPane}`,
+      );
+    }
+    saveSnap(`cli-${cols}x${rows}-07-back-meta.txt`, backMetaPane);
+
+    // Ctrl+G 1-keystroke cut back into worktree, then /back to Meta
+    tmux("send-keys", "-t", session, "C-g");
+    const cutAgain = await waitForPane(session, "Cut into");
+    if (!cutAgain.includes("feat/auth-refresh")) {
+      throw new Error(`Ctrl+G did not cut into worktree at ${cols}x${rows}:\n${cutAgain}`);
+    }
+    tmux("send-keys", "-t", session, "/back", "Enter");
+    await waitForPane(session, "Returned to Meta");
 
     // 4. `/model` picker selects pi-durable Sonnet and updates footer
     if (cols >= 110) {
@@ -251,6 +330,7 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
       if (!mPane.includes("Select Model")) {
         throw new Error(`/model picker did not open:\n${mPane}`);
       }
+      saveSnap(`cli-${cols}x${rows}-08-model.txt`, mPane);
       tmux("send-keys", "-t", session, "Down", "Enter");
       const afterModel = await waitForPane(session, "anthropic/claude-sonnet-5");
       if (!afterModel.includes("anthropic/claude-sonnet-5")) {
@@ -263,6 +343,7 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
       if (!rPane.includes("README.md") || !rPane.includes("line two")) {
         throw new Error(`/review diff missing file or change:\n${rPane}`);
       }
+      saveSnap(`cli-${cols}x${rows}-09-review.txt`, rPane);
       tmux("send-keys", "-t", session, "Escape");
       await Bun.sleep(150);
     }
@@ -281,9 +362,16 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
     if (cols >= 110) {
       tmux("send-keys", "-t", session, "/help", "Enter");
       const hPane = await waitForPane(session, "VOICE MODE");
-      if (!hPane.includes("Ctrl+T") || !hPane.includes("KEYBOARD SHORTCUTS")) {
+      if (
+        !hPane.includes("Ctrl+T") ||
+        !hPane.includes("Ctrl+K") ||
+        !hPane.includes("Ctrl+G") ||
+        !hPane.includes("Ctrl+B") ||
+        !hPane.includes("KEYBOARD SHORTCUTS")
+      ) {
         throw new Error(`/help missing shortcuts or voice mode:\n${hPane}`);
       }
+      saveSnap(`cli-${cols}x${rows}-10-help.txt`, hPane);
       tmux("send-keys", "-t", session, "Escape");
       await Bun.sleep(120);
 

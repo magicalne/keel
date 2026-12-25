@@ -5,11 +5,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -42,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +99,8 @@ fun ChatTreeDrawer(
       modifier = Modifier
         .fillMaxHeight()
         .statusBarsPadding()
+        .navigationBarsPadding()
+        .imePadding()
         .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
       // Drawer Header
@@ -145,7 +152,9 @@ fun ChatTreeDrawer(
             singleLine = true,
             textStyle = MaterialTheme.typography.bodySmall.copy(color = cs.onSurface),
             cursorBrush = SolidColor(cs.primary),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .semantics { contentDescription = "Filter chats input" },
           )
         }
       }
@@ -175,7 +184,9 @@ fun ChatTreeDrawer(
             },
             shape = RoundedCornerShape(14.dp),
             color = if (metaActive) sem.amberContainer else cs.surfaceContainer,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .semantics { contentDescription = "Drawer Meta Coordinator" },
           ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
               Row(verticalAlignment = Alignment.CenterVertically) {
@@ -293,6 +304,7 @@ fun ChatTreeDrawer(
               },
               shape = CircleShape,
               color = cs.surfaceContainerHigh,
+              modifier = Modifier.semantics { contentDescription = "New worktree in ${repo.name}" },
             ) {
               Row(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -447,13 +459,15 @@ private fun DrawerChatRow(
   Row(
     modifier = Modifier
       .fillMaxWidth()
+      .height(IntrinsicSize.Min)
       .padding(start = if (indented) 14.dp else 0.dp),
   ) {
     if (indented) {
       Box(
         modifier = Modifier
           .width(2.dp)
-          .height(50.dp)
+          .fillMaxHeight()
+          .padding(vertical = 4.dp)
           .clip(CircleShape)
           .background(if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.6f)),
       )

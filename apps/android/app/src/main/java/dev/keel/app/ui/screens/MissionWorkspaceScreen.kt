@@ -622,36 +622,42 @@ fun MissionWorkspaceScreen(
                 }
               }
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                val shipPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                 FilledTonalButton(
                   onClick = { onShip("commit", commitMsg.trim().ifEmpty { null }) },
                   shape = CircleShape,
-                  modifier = Modifier.weight(1f),
+                  contentPadding = shipPadding,
+                  modifier = Modifier.weight(1.15f),
                 ) {
-                  Text("Commit", style = MaterialTheme.typography.labelMedium)
+                  Text("Commit", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(
                   onClick = { onShip("push", null) },
                   shape = CircleShape,
-                  modifier = Modifier.weight(1f),
+                  contentPadding = shipPadding,
+                  modifier = Modifier.weight(0.9f),
                 ) {
-                  Text("Push", style = MaterialTheme.typography.labelMedium)
+                  Text("Push", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(
                   onClick = { onShip("pr", rootTask.title) },
                   shape = CircleShape,
-                  modifier = Modifier.weight(1f),
+                  contentPadding = shipPadding,
+                  modifier = Modifier.weight(0.75f),
                 ) {
-                  Text("PR", style = MaterialTheme.typography.labelMedium)
+                  Text("PR", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(
                   onClick = onArchiveWorktree,
                   shape = CircleShape,
+                  contentPadding = shipPadding,
                   colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = sem.dangerContainer,
                     contentColor = sem.danger,
                   ),
+                  modifier = Modifier.weight(1.15f),
                 ) {
-                  Text("Archive", style = MaterialTheme.typography.labelMedium)
+                  Text("Archive", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
               }
             }

@@ -16,7 +16,9 @@ DAEMON_PID=""
 
 cleanup() {
   [ -n "$DAEMON_PID" ] && kill "$DAEMON_PID" 2>/dev/null || true
-  [ -n "$EMU_PID" ] && kill "$EMU_PID" 2>/dev/null || true
+  if [ "${KEEL_KEEP_EMU:-0}" != "1" ] && [ -n "$EMU_PID" ]; then
+    kill "$EMU_PID" 2>/dev/null || true
+  fi
   rm -rf "$DATA_DIR"
 }
 trap cleanup EXIT
@@ -49,13 +51,20 @@ fi
 "$ADB" devices | grep -q "emulator.*device" || { echo "no emulator device"; cat /tmp/keel-e2e-emu.log; exit 1; }
 [ "$("$ADB" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || { echo "emulator did not boot"; exit 1; }
 "$ADB" shell input keyevent 82 >/dev/null 2>&1 || true
+"$ADB" shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
+"$ADB" shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
+"$ADB" shell settings put global animator_duration_scale 0 >/dev/null 2>&1 || true
+"$ADB" shell settings put secure show_ime_with_hard_keyboard 0 >/dev/null 2>&1 || true
+sleep 2
 
 # 3. Install APK
 echo "== installing APK =="
 "$ADB" install -r "$APK" > /dev/null
 
-# 4. Run main UI + 10 screenshots
+# 4. Run main UI + 18 screenshots
 echo "== driving Android E2E main phase =="
+rm -f "$HERE/screenshots/"*.png
+"$ADB" logcat -c >/dev/null 2>&1 || true
 export ADB E2E_PAIR_URL="http://10.0.2.2:$PORT/?pair=$TOKEN" SCREENSHOT_DIR="$HERE/screenshots"
 python3 "$HERE/e2e.py" main
 
@@ -75,5 +84,12 @@ for i in $(seq 1 25); do
   sleep 0.5
 done
 python3 "$HERE/e2e.py" reconnect
+
+# 6. Fail on any uncaught AndroidRuntime crash
+if "$ADB" logcat -d -s AndroidRuntime:E | grep -q "FATAL EXCEPTION"; then
+  echo "AndroidRuntime FATAL EXCEPTION detected:"
+  "$ADB" logcat -d -s AndroidRuntime:E
+  exit 1
+fi
 
 echo "== ANDROID E2E PASS =="

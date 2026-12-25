@@ -129,7 +129,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
     chatBackStack = when {
       resetToMeta || sid == "meta" -> listOf("meta")
       chatBackStack.lastOrNull() == sid -> chatBackStack
-      else -> chatBackStack + sid
+      else -> chatBackStack.filterNot { it == sid } + sid
     }
     client.send(ClientCommandDto.SessionSelect(sessionId = sid))
     activeTab = KeelTab.TALK
@@ -151,7 +151,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
     if (sid == "meta") {
       if (chatBackStack.lastOrNull() != "meta") chatBackStack = listOf("meta")
     } else if (chatBackStack.lastOrNull() != sid) {
-      chatBackStack = chatBackStack + sid
+      chatBackStack = chatBackStack.filterNot { it == sid } + sid
     }
   }
 
@@ -324,8 +324,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                   onOpenChat = { tid ->
                     val match = state.sessions.firstOrNull { it.taskId == tid }
                     if (match != null) {
-                      client.send(ClientCommandDto.SessionSelect(sessionId = match.id))
-                      activeTab = KeelTab.TALK
+                      openChatSession(match.id, false)
                       route = AppRoute.HOME
                     }
                   },

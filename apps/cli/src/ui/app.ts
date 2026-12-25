@@ -169,6 +169,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
   let exiting = false;
   let activeOverlay: OverlayHandle | undefined;
   let lastSessionId = "";
+  let lastDividerLabel: string | undefined;
   let lastAutocompleteCwd = "";
   const sessionBackStack: string[] = ["meta"];
 
@@ -286,7 +287,7 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     const sess = activeSession();
     const repo = activeRepo();
     const cols = process.stdout.columns || Number(process.env.COLUMNS) || 80;
-    const infoWidth = Math.max(24, cols - 10);
+    const infoWidth = Math.max(24, cols - 12);
     const emblem = [
       ` ${theme.cyan("◢")} ${theme.primary("◣")} `,
       `${theme.cyan("◀")} ${theme.amber("◆")} ${theme.primary("▶")}`,
@@ -319,6 +320,8 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
       sessionBackStack.push("meta");
     } else if (mode === "push") {
       if (sessionBackStack.at(-1) !== sessionId) {
+        const existingIdx = sessionBackStack.indexOf(sessionId);
+        if (existingIdx !== -1) sessionBackStack.splice(existingIdx, 1);
         sessionBackStack.push(sessionId);
       }
     }
@@ -408,6 +411,17 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
 
   const renderSnapshotTranscript = (snap: StateSnapshot, forceDivider = false): void => {
     const changedSession = lastSessionId !== "" && lastSessionId !== state.activeSessionId;
+    if (changedSession || forceDivider) {
+      const s = activeSession();
+      lastDividerLabel =
+        state.activeSessionId === "meta" && snap.lastReturnedNote
+          ? `Returned to Meta · ${snap.lastReturnedNote}`
+          : s
+            ? `Cut into ${sessionLineageLabel(s)} (${s.agentKind} · ${formatSessionModel(s)})`
+            : state.activeSessionId;
+    } else if (state.activeSessionId === "meta" && snap.lastReturnedNote) {
+      lastDividerLabel = `Returned to Meta · ${snap.lastReturnedNote}`;
+    }
     const savedStream =
       !changedSession &&
       streamingMarkdown &&
@@ -417,15 +431,8 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         : undefined;
     transcript.clear();
     clearStreaming(false);
-    if (changedSession || forceDivider) {
-      const s = activeSession();
-      const dividerLabel =
-        state.activeSessionId === "meta" && snap.lastReturnedNote
-          ? `Returned to Meta · ${snap.lastReturnedNote}`
-          : s
-            ? `Cut into ${sessionLineageLabel(s)} (${s.agentKind} · ${formatSessionModel(s)})`
-            : state.activeSessionId;
-      transcript.addChild(new Text(theme.border(`─── ${dividerLabel} ───`), 1, 0));
+    if (lastDividerLabel) {
+      transcript.addChild(new Text(theme.border(`─── ${lastDividerLabel} ───`), 1, 0));
     }
     lastSessionId = state.activeSessionId;
 
@@ -518,11 +525,28 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     const voicePart = state.voiceReady ? (state.ttsMuted ? "voice:muted" : "voice:on") : "";
     const connPart = state.connected ? state.machine : "reconnecting…";
     const noticePart = state.notice ? ` · ${state.notice}` : "";
-    const line = [leftParts.join(" · "), `${repoPart}${metaCounts}`, navHint, voicePart, connPart]
-      .filter(Boolean)
-      .join("  │  ");
+    const line =
+      cols < 110
+        ? [
+            sess?.id === "meta"
+              ? `◆ Meta${wtCount > 0 ? ` (${wtCount}wt${totalUnread > 0 ? `·${totalUnread}●` : ""})` : ""}`
+              : `${sessionLineageLabel(sess)}${diffPart}`,
+            navHint,
+            connPart,
+          ]
+            .filter(Boolean)
+            .join(" │ ")
+        : [
+            leftParts.join(" · "),
+            state.activeSessionId === "meta" ? `${repoPart}${metaCounts}` : "",
+            navHint,
+            voicePart,
+            connPart,
+          ]
+            .filter(Boolean)
+            .join("  │  ");
     statusBar.setText(
-      theme.footerBar(truncateToWidth(` ${line}${noticePart}`, Math.max(40, cols))),
+      theme.footerBar(truncateToWidth(` ${line}${noticePart}`, Math.max(38, cols - 2))),
     );
   };
 
@@ -886,12 +910,14 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
       return "idle";
     };
     const fmtMeta = (s: SessionRecord): string => {
-      const parts = [fmtStatus(s), `${s.agentKind} · ${s.modelId}`];
-      if (s.diffSummary) parts.push(s.diffSummary);
+      const parts = [fmtStatus(s)];
       if (s.id !== state.activeSessionId && (s.unreadCount ?? 0) > 0) {
-        parts.push(`[${s.unreadCount} unread]`);
+        parts.push(`${s.unreadCount} unread`);
       }
-      if (s.lastMessagePreview) parts.push(s.lastMessagePreview.slice(0, 42));
+      if (s.diffSummary) parts.push(s.diffSummary);
+      parts.push(s.agentKind);
+      if (s.modelId && s.modelId !== "default") parts.push(s.modelId);
+      if (s.lastMessagePreview) parts.push(s.lastMessagePreview.slice(0, 36));
       return parts.join(" · ");
     };
 
@@ -1619,6 +1645,8 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
         sessionBackStack.length = 0;
         sessionBackStack.push("meta");
       } else if (sessionBackStack.at(-1) !== snap.activeSessionId) {
+        const existingIdx = sessionBackStack.indexOf(snap.activeSessionId);
+        if (existingIdx !== -1) sessionBackStack.splice(existingIdx, 1);
         sessionBackStack.push(snap.activeSessionId);
       }
     }
