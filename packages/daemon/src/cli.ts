@@ -195,7 +195,7 @@ export async function startPersonalDaemon(opts: StartPersonalDaemonOptions = {})
     sqlitePath: join(dir, "keel.sqlite"),
     runtime,
     adapters,
-    workspaces: [new GitWorktreeWorkspaceProvider()],
+    workspaces: [new GitWorktreeWorkspaceProvider(".keel-worktrees", join(dir, "worktrees"))],
     sources: [createGitHubWebhookSource(), createGenericWebhookSource()],
     secrets: {
       ...(process.env.GITHUB_WEBHOOK_SECRET

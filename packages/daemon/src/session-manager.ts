@@ -914,15 +914,48 @@ export class SessionManager {
       this.handles.delete(sessionId);
     }
     this.streamBuffers.delete(sessionId);
+    this.lastDirectActivity.delete(sessionId);
 
-    if (opts?.removeWorktree && rec.taskId) {
-      const ref = this.opts.workspaceRefs?.get(rec.taskId);
+    // Case A: Repo #main bot — reset in-place to dormant state while preserving model & chat history.
+    if (sessionId.startsWith("bot-")) {
+      rec.status = "idle";
+      rec.statusText = "";
+      rec.unreadCount = 0;
+      Reflect.deleteProperty(rec, "lastMessageAt");
+      Reflect.deleteProperty(rec, "lastMessagePreview");
+      Reflect.deleteProperty(rec, "diffSummary");
+      rec.updatedAt = Date.now();
+      if (this.activeSessionId === sessionId) {
+        this.activeSessionId = "meta";
+      }
+      this.save();
+      this.emitChange();
+      return true;
+    }
+
+    // Case B: Worktree / custom session — release worktree (including restart-safe fallback ref).
+    if (opts?.removeWorktree) {
+      const refFromMap = rec.taskId ? this.opts.workspaceRefs?.get(rec.taskId) : undefined;
+      const parentPath = this.opts.repoRegistry?.list().find((r) => r.id === rec.repoId)?.path;
+      const ref: WorkspaceRef | undefined =
+        refFromMap ??
+        (rec.worktreePath
+          ? {
+              kind: "git-worktree",
+              id: rec.taskId ?? rec.id,
+              path: rec.worktreePath,
+              ...(rec.worktreeBranch ? { branch: rec.worktreeBranch } : {}),
+              ...(parentPath ? { metadata: { basePath: parentPath } } : {}),
+            }
+          : undefined);
       if (ref) {
         const provider = this.opts.keel.getWorkspaceProvider(ref.kind);
         if (provider) {
           await provider.release(ref, { removeBranch: opts.removeBranch }).catch(() => {});
         }
-        this.opts.workspaceRefs?.delete(rec.taskId);
+        if (rec.taskId) {
+          this.opts.workspaceRefs?.delete(rec.taskId);
+        }
       }
     }
 

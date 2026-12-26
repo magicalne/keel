@@ -398,4 +398,37 @@ object KeelIcons {
       }
     }
   }
+
+  val Moon: ImageVector by lazy {
+    strokeIcon("Moon") {
+      path(
+        stroke = SolidColor(Color.White),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+      ) {
+        moveTo(20f, 14.5f)
+        arcTo(8.5f, 8.5f, 0f, true, true, 9.5f, 4f)
+        arcTo(6.5f, 6.5f, 0f, false, false, 20f, 14.5f)
+        close()
+      }
+    }
+  }
+
+  val Filter: ImageVector by lazy {
+    strokeIcon("Filter") {
+      path(
+        stroke = SolidColor(Color.White),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+      ) {
+        moveTo(4f, 7f)
+        horizontalLineTo(20f)
+        moveTo(7f, 12f)
+        horizontalLineTo(17f)
+        moveTo(10f, 17f)
+        horizontalLineTo(14f)
+      }
+    }
+  }
 }

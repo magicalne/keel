@@ -49,6 +49,7 @@ import {
   PickerOverlay,
   QrPairOverlay,
   ReviewOverlay,
+  TabbedPickerOverlay,
   TextPromptOverlay,
 } from "./overlays.ts";
 import { type KeelUiTheme, UI_THEMES } from "./theme.ts";
@@ -725,6 +726,18 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
       description: "Clear active session history and start fresh",
     },
     {
+      name: "hide",
+      description: "Dismiss idle repo chat back to Repos (preserves history)",
+    },
+    {
+      name: "dismiss",
+      description: "Alias for /hide",
+    },
+    {
+      name: "tidy",
+      description: "Dismiss all quiet idle repo chats back to Repos",
+    },
+    {
       name: "compact",
       description: "Compact active session context",
     },
@@ -895,129 +908,238 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
     }
   };
 
+  const formatRelTime = (ts?: number): string => {
+    if (!ts) return "";
+    const diffMs = Math.max(0, Date.now() - ts);
+    const min = Math.floor(diffMs / 60_000);
+    if (min < 1) return "just now";
+    if (min < 60) return `${min}m`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h`;
+    return `${Math.floor(hr / 24)}d`;
+  };
+
+  const openNewWorktreePrompt = (repoId: string): void => {
+    const repoObj = state.repos.find((r) => r.id === repoId);
+    openOverlay(
+      new TextPromptOverlay(
+        `New Worktree · ${repoObj?.name ?? repoId}`,
+        "Branch / worktree name:",
+        "feat-1",
+        theme,
+        (name) => {
+          closeOverlay();
+          if (name.trim()) {
+            send({
+              type: "session_create",
+              agentKind: state.defaultAgent,
+              repoIdOrPath: repoId,
+              title: name.trim(),
+              worktreeName: name.trim(),
+              useWorktree: true,
+            });
+          }
+        },
+        closeOverlay,
+      ),
+    );
+  };
+
   const openSwitchPicker = (): void => {
-    const fmtStatus = (s: SessionRecord): string => {
-      if (s.status === "waiting_approval") return "! approval";
-      if (
-        s.status === "starting" ||
-        s.status === "working" ||
-        s.status === "thinking" ||
-        s.status === "dispatching"
-      ) {
-        return "● running";
-      }
-      if (s.status === "error") return "✕ error";
-      return "idle";
+    const isWorking = (s: SessionRecord): boolean =>
+      s.status === "starting" ||
+      s.status === "working" ||
+      s.status === "thinking" ||
+      s.status === "dispatching";
+    const isNeedsYou = (s: SessionRecord): boolean =>
+      s.status === "waiting_approval" || s.status === "error";
+    const isDormant = (s: SessionRecord): boolean =>
+      s.id.startsWith("bot-") &&
+      !s.lastMessageAt &&
+      !s.diffSummary &&
+      (s.unreadCount ?? 0) === 0 &&
+      !isWorking(s) &&
+      !isNeedsYou(s) &&
+      s.id !== state.activeSessionId;
+
+    const statusGlyph = (s: SessionRecord): string => {
+      if (isNeedsYou(s)) return "!";
+      if (isWorking(s)) return "◐";
+      if (isDormant(s)) return "☾";
+      if ((s.unreadCount ?? 0) > 0 || s.diffSummary) return "●";
+      return "○";
     };
-    const fmtMeta = (s: SessionRecord): string => {
-      const parts = [fmtStatus(s)];
+
+    const fmtMeta = (s: SessionRecord, includeRepo = false): string => {
+      const parts: string[] = [];
+      if (includeRepo && s.repoName) parts.push(s.repoName);
+      if (isNeedsYou(s)) parts.push(s.status === "waiting_approval" ? "approval" : "error");
+      else if (isWorking(s)) parts.push("working");
+      else if (isDormant(s)) parts.push("sleeping");
       if (s.id !== state.activeSessionId && (s.unreadCount ?? 0) > 0) {
         parts.push(`${s.unreadCount} unread`);
       }
       if (s.diffSummary) parts.push(s.diffSummary);
       parts.push(s.agentKind);
-      if (s.modelId && s.modelId !== "default") parts.push(s.modelId);
-      if (s.lastMessagePreview) parts.push(s.lastMessagePreview.slice(0, 36));
+      const rel = formatRelTime(s.lastMessageAt ?? (isDormant(s) ? undefined : s.updatedAt));
+      if (rel) parts.push(rel);
+      if (s.lastMessagePreview) parts.push(s.lastMessagePreview.slice(0, 32));
       return parts.join(" · ");
     };
 
-    const items: SelectItem[] = [];
-    const seen = new Set<string>();
     const meta = state.sessions.find((s) => s.id === "meta");
+    const nonMeta = state.sessions.filter((s) => s.id !== "meta");
+    const activeNonMeta = nonMeta.filter(
+      (s) =>
+        Boolean(s.worktreeBranch) ||
+        isNeedsYou(s) ||
+        isWorking(s) ||
+        (s.unreadCount ?? 0) > 0 ||
+        Boolean(s.diffSummary) ||
+        Boolean(s.lastMessageAt) ||
+        s.id === state.activeSessionId,
+    );
+    const tierOf = (s: SessionRecord): number => (isNeedsYou(s) ? 0 : isWorking(s) ? 1 : 2);
+    const sortedActive = [...activeNonMeta].sort((a, b) => {
+      const td = tierOf(a) - tierOf(b);
+      if (td !== 0) return td;
+      return (b.lastMessageAt ?? b.updatedAt) - (a.lastMessageAt ?? a.updatedAt);
+    });
+
+    const activeItems: SelectItem[] = [];
     if (meta) {
-      seen.add(meta.id);
-      items.push({
+      activeItems.push({
         value: meta.id,
         label: `${meta.id === state.activeSessionId ? "● " : "  "}◆ Meta Coordinator`,
         description: fmtMeta(meta),
       });
     }
+    for (const s of sortedActive) {
+      const prefix = s.id === state.activeSessionId ? "● " : "  ";
+      const glyph = statusGlyph(s);
+      const name = s.worktreeBranch ? `↳ ${s.worktreeBranch}` : s.repoName ? s.repoName : s.title;
+      activeItems.push({
+        value: s.id,
+        label: `${prefix}${glyph} ${name}`,
+        description: fmtMeta(s, Boolean(s.worktreeBranch)),
+      });
+    }
+    activeItems.push({
+      value: "__new__",
+      label: "+ New agent / worktree…",
+      description: "Launch agy/pi in active repo or worktree",
+    });
 
+    const reposItems: SelectItem[] = [];
+    const seenRepoSess = new Set<string>();
+    if (meta) seenRepoSess.add(meta.id);
     const sortedRepos = [...state.repos].sort((a, b) =>
       a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
     );
     for (const r of sortedRepos) {
       const mainBot = state.sessions.find((s) => s.id === `bot-${r.id}`);
-      if (mainBot) {
-        seen.add(mainBot.id);
-        items.push({
-          value: mainBot.id,
-          label: `${mainBot.id === state.activeSessionId ? "● " : "  "}${r.name}  #main`,
-          description: fmtMeta(mainBot),
-        });
-      }
       const wts = state.sessions
         .filter((s) => s.repoId === r.id && s.id !== "meta" && s.id !== `bot-${r.id}`)
         .sort((a, b) => b.updatedAt - a.updatedAt);
+      if (mainBot) {
+        seenRepoSess.add(mainBot.id);
+        const prefix = mainBot.id === state.activeSessionId ? "● " : "  ";
+        const glyph = statusGlyph(mainBot);
+        const wtTag = wts.length > 0 ? `  (${wts.length} wt)` : "";
+        reposItems.push({
+          value: mainBot.id,
+          label: `${prefix}${glyph} ${r.name}  #main${wtTag}`,
+          description: r.branch ? `${r.branch} · ${fmtMeta(mainBot)}` : fmtMeta(mainBot),
+        });
+      } else {
+        reposItems.push({
+          value: `__open_repo__:${r.id}`,
+          label: `  ☾ ${r.name}  #main`,
+          description: r.branch ? `${r.branch} · sleeping` : "sleeping",
+        });
+      }
       for (const wt of wts) {
-        seen.add(wt.id);
-        items.push({
+        seenRepoSess.add(wt.id);
+        const prefix = wt.id === state.activeSessionId ? "● " : "  ";
+        reposItems.push({
           value: wt.id,
-          label: `${wt.id === state.activeSessionId ? "● " : "  "}  ↳ ${wt.worktreeBranch ?? wt.title}`,
+          label: `${prefix}  ↳ ${statusGlyph(wt)} ${wt.worktreeBranch ?? wt.title}`,
           description: fmtMeta(wt),
         });
       }
-      items.push({
-        value: `__new_wt__:${r.id}`,
-        label: `    + New worktree in ${r.name}…`,
-        description: r.branch ? `branch from ${r.branch}` : "isolated git worktree",
-      });
     }
-
     for (const s of state.sessions) {
-      if (seen.has(s.id)) continue;
-      items.push({
+      if (seenRepoSess.has(s.id)) continue;
+      reposItems.push({
         value: s.id,
-        label: `${s.id === state.activeSessionId ? "● " : "  "}${s.title}`,
+        label: `${s.id === state.activeSessionId ? "● " : "  "}${statusGlyph(s)} ${s.title}`,
         description: fmtMeta(s),
       });
     }
-
-    items.push({
+    reposItems.push({
       value: "__new__",
-      label: "+ New agent session…",
+      label: "+ New agent / worktree…",
       description: "Launch agy/pi in active repo or worktree",
     });
 
+    const allMap = new Map<string, SelectItem>();
+    for (const it of [...activeItems, ...reposItems]) {
+      if (!allMap.has(it.value)) allMap.set(it.value, it);
+    }
+
+    const resolveRepoId = (val: string): string | undefined => {
+      if (val.startsWith("__open_repo__:")) return val.slice("__open_repo__:".length);
+      if (val.startsWith("bot-")) return val.slice("bot-".length);
+      const sess = state.sessions.find((s) => s.id === val);
+      return sess?.repoId ?? activeRepo()?.id;
+    };
+
     openOverlay(
-      new PickerOverlay(
+      new TabbedPickerOverlay(
         "Chats & Worktree Tree",
-        items,
+        [
+          { id: "active", label: `Active (${sortedActive.length})`, items: activeItems },
+          { id: "repos", label: `Repos (${sortedRepos.length})`, items: reposItems },
+        ],
+        [...allMap.values()],
         theme,
         (it) => {
           closeOverlay();
           if (it.value === "__new__") {
             openAgentPicker();
-          } else if (it.value.startsWith("__new_wt__:")) {
-            const repoId = it.value.slice("__new_wt__:".length);
-            const repoObj = state.repos.find((r) => r.id === repoId);
-            openOverlay(
-              new TextPromptOverlay(
-                `New Worktree · ${repoObj?.name ?? repoId}`,
-                "Branch / worktree name:",
-                "feat-1",
-                theme,
-                (name) => {
-                  closeOverlay();
-                  if (name.trim()) {
-                    send({
-                      type: "session_create",
-                      agentKind: state.defaultAgent,
-                      repoIdOrPath: repoId,
-                      title: name.trim(),
-                      worktreeName: name.trim(),
-                      useWorktree: true,
-                    });
-                  }
-                },
-                closeOverlay,
-              ),
-            );
+          } else if (it.value.startsWith("__open_repo__:")) {
+            const repoId = it.value.slice("__open_repo__:".length);
+            send({ type: "repo_open", idOrPath: repoId });
+            selectSession(`bot-${repoId}`, "push");
           } else {
             selectSession(it.value, it.value === "meta" ? "meta" : "push");
           }
         },
         closeOverlay,
+        (key, it) => {
+          if (key === "wt") {
+            const repoId = resolveRepoId(it.value);
+            if (!repoId) return;
+            closeOverlay();
+            openNewWorktreePrompt(repoId);
+          } else if (key === "dismiss") {
+            if (it.value === "meta" || it.value.startsWith("__")) return;
+            const sess = state.sessions.find((s) => s.id === it.value);
+            if (!sess) return;
+            closeOverlay();
+            if (it.value.startsWith("bot-")) {
+              send({ type: "session_close", sessionId: it.value, removeWorktree: false });
+              state.notice = `Dismissed @${sess.repoName ?? sess.title} back to Repos`;
+              updateChrome();
+              tui.requestRender();
+            } else {
+              send({ type: "session_close", sessionId: it.value, removeWorktree: true });
+              state.notice = `Archived ${sess.worktreeBranch ?? sess.title}`;
+              updateChrome();
+              tui.requestRender();
+            }
+          }
+        },
       ),
     );
   };
@@ -1488,6 +1610,43 @@ export async function runPiStyleCli(opts: PiStyleCliOptions): Promise<void> {
       case "/new":
         send({ type: "session_reset", sessionId: state.activeSessionId });
         return;
+      case "/hide":
+      case "/dismiss": {
+        const cur = activeSession();
+        if (!cur || cur.id === "meta") {
+          addInfo("Meta Coordinator stays pinned. Switch to a repo chat to dismiss it.");
+          return;
+        }
+        if (!cur.id.startsWith("bot-")) {
+          addInfo("Use /worktree close to archive a worktree session.");
+          return;
+        }
+        send({ type: "session_close", sessionId: cur.id, removeWorktree: false });
+        addInfo(`Dismissed @${cur.repoName ?? cur.title} back to Repos (history kept).`);
+        return;
+      }
+      case "/tidy": {
+        const quiet = state.sessions.filter(
+          (s) =>
+            s.id.startsWith("bot-") &&
+            Boolean(s.lastMessageAt) &&
+            s.id !== state.activeSessionId &&
+            (s.unreadCount ?? 0) === 0 &&
+            !s.diffSummary &&
+            s.status === "idle",
+        );
+        if (quiet.length === 0) {
+          addInfo("Already tidy — no quiet repo chats to dismiss.");
+          return;
+        }
+        for (const s of quiet) {
+          send({ type: "session_close", sessionId: s.id, removeWorktree: false });
+        }
+        addInfo(
+          `Tidied ${quiet.length} quiet repo chat${quiet.length === 1 ? "" : "s"} back to Repos.`,
+        );
+        return;
+      }
       case "/compact":
         send({ type: "session_compact", sessionId: state.activeSessionId });
         return;

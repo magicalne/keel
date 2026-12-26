@@ -131,17 +131,42 @@ fun SessionDiffSheet(
       Spacer(Modifier.height(12.dp))
 
       if (lastShipResult != null && lastShipResult.sessionId == sessionId) {
+        val offerArchive = lastShipResult.ok && isWorktree && (lastShipResult.action == "pr" || lastShipResult.action == "push")
         Surface(
           shape = RoundedCornerShape(14.dp),
           color = if (lastShipResult.ok) sem.emeraldContainer else sem.dangerContainer,
           modifier = Modifier.fillMaxWidth(),
         ) {
-          Text(
-            text = "${lastShipResult.action}: ${lastShipResult.output}",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (lastShipResult.ok) sem.emerald else sem.danger,
-            modifier = Modifier.padding(12.dp),
-          )
+          Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+              text = "${lastShipResult.action}: ${lastShipResult.output}",
+              style = MaterialTheme.typography.labelMedium,
+              color = if (lastShipResult.ok) sem.emerald else sem.danger,
+            )
+            if (offerArchive) {
+              Spacer(Modifier.height(8.dp))
+              FilledTonalButton(
+                onClick = {
+                  onArchiveWorktree()
+                  onDismiss()
+                },
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                  containerColor = cs.surfaceContainerHigh,
+                  contentColor = sem.onEmeraldContainer,
+                ),
+                modifier = Modifier.height(32.dp),
+              ) {
+                Text(
+                  text = "Archive worktree",
+                  style = MaterialTheme.typography.labelSmall,
+                  maxLines = 1,
+                  softWrap = false,
+                )
+              }
+            }
+          }
         }
         Spacer(Modifier.height(10.dp))
       }

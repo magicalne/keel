@@ -4,8 +4,9 @@
  */
 
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { WorkspaceDiffResult, WorkspaceProvider, WorkspaceRef } from "@keel/core";
 
@@ -25,7 +26,10 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
 export class GitWorktreeWorkspaceProvider implements WorkspaceProvider {
   readonly kind = "git-worktree";
 
-  constructor(private readonly worktreesDirName = ".keel-worktrees") {}
+  constructor(
+    private readonly worktreesDirName = ".keel-worktrees",
+    private readonly externalRootDir?: string,
+  ) {}
 
   async acquire(opts: {
     taskId: string;
@@ -43,7 +47,14 @@ export class GitWorktreeWorkspaceProvider implements WorkspaceProvider {
       throw new Error(`Invalid taskId for git worktree: '${opts.taskId}'`);
     }
     const branch = `keel/${safeId}`;
-    const rootDir = resolve(join(opts.basePath, this.worktreesDirName));
+    const rootDir = this.externalRootDir
+      ? resolve(
+          join(
+            this.externalRootDir,
+            `${basename(opts.basePath).replace(/[^a-zA-Z0-9._-]/g, "-") || "repo"}-${createHash("sha1").update(resolve(opts.basePath)).digest("hex").slice(0, 6)}`,
+          ),
+        )
+      : resolve(join(opts.basePath, this.worktreesDirName));
     const worktreePath = resolve(join(rootDir, safeId));
     if (!worktreePath.startsWith(`${rootDir}${sep}`)) {
       throw new Error(`Worktree path escapes root directory: '${opts.taskId}'`);

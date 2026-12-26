@@ -100,4 +100,25 @@ describe("@keel/workspace-worktree", () => {
     expect(existsSync(insideRepo)).toBe(true);
     expect(reloaded.getActive()?.name).toBe("ext-app");
   });
+
+  test("external worktree root keeps parent repo git status clean", async () => {
+    const repo = makeRepo();
+    const externalRoot = mkdtempSync(join(tmpdir(), "keel-ext-wt-"));
+    tempDirs.push(externalRoot);
+
+    const provider = new GitWorktreeWorkspaceProvider(".keel-worktrees", externalRoot);
+    const ref = await provider.acquire({ taskId: "feat-clean", basePath: repo });
+    expect(existsSync(ref.path)).toBe(true);
+    expect(ref.path.startsWith(externalRoot)).toBe(true);
+    expect(ref.branch).toBe("keel/feat-clean");
+
+    const parentStatus = execFileSync("git", ["status", "--porcelain"], {
+      cwd: repo,
+      encoding: "utf8",
+    }).trim();
+    expect(parentStatus).toBe("");
+
+    await provider.release(ref, { removeBranch: true });
+    expect(existsSync(ref.path)).toBe(false);
+  });
 });

@@ -461,6 +461,10 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                   client.send(ClientCommandDto.SessionClose(sessionId = sid, removeWorktree = true))
                   if (state.activeSessionId == sid) openChatSession("meta", true)
                 },
+                onDismissSession = { sid ->
+                  client.send(ClientCommandDto.SessionClose(sessionId = sid, removeWorktree = false))
+                  if (state.activeSessionId == sid) openChatSession("meta", true)
+                },
                 onOpenMissions = { route = AppRoute.MISSIONS },
                 onOpenSettings = { showSettings = true },
                 onClose = { scope.launch { drawerState.close() } },

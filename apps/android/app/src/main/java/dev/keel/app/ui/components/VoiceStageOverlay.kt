@@ -240,7 +240,17 @@ fun VoiceStageOverlay(
             }
           }
         }
-        slottedRepos.forEachIndexed { idx, repo ->
+        val pinnedInline = remember(slottedRepos, voiceTarget) {
+          val indexed = slottedRepos.mapIndexed { idx, repo -> idx to repo }
+          if (indexed.size <= 5) {
+            indexed
+          } else {
+            val top5 = indexed.take(5)
+            val extra = indexed.drop(5).firstOrNull { it.second.id == voiceTarget }
+            if (extra != null) top5 + extra else top5
+          }
+        }
+        pinnedInline.forEach { (idx, repo) ->
           val selected = repo.id == voiceTarget
           Surface(
             onClick = { onSelectVoiceTarget(repo.id) },

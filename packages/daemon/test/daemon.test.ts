@@ -679,4 +679,105 @@ describe("@keel/daemon", () => {
       rmSync(repoDir, { recursive: true, force: true });
     }
   });
+
+  test("session_close resets bot-* to dormant preserving model/history and cleans up worktrees without workspaceRefs", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { existsSync } = await import("node:fs");
+    const { GitWorktreeWorkspaceProvider, RepoRegistry } = await import("@keel/workspace-worktree");
+    const { SessionManager } = await import("../src/session-manager.ts");
+    const { loadOrCreateHostConfig } = await import("../src/config.ts");
+
+    const wsDir = mkdtempSync(join(tmpdir(), "keel-hyg-ws-"));
+    const dataDir = mkdtempSync(join(tmpdir(), "keel-hyg-data-"));
+    const extWtRoot = mkdtempSync(join(tmpdir(), "keel-hyg-wt-"));
+    const repoDir = mkdtempSync(join(tmpdir(), "keel-hyg-repo-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@keel.local"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Keel Test"], { cwd: repoDir });
+      writeFileSync(join(repoDir, "README.md"), "# hyg\n");
+      execFileSync("git", ["add", "."], { cwd: repoDir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir });
+
+      const hostConfig = loadOrCreateHostConfig(dataDir);
+      const repoRegistry = new RepoRegistry({ dataDir, workspaceDir: wsDir });
+      const repo = await repoRegistry.importRepo(repoDir, { alias: "hyg", activate: true });
+
+      const keel = createKeel({
+        profileId: "personal-ade",
+        sqlitePath: ":memory:",
+        workspaces: [new GitWorktreeWorkspaceProvider(".keel-worktrees", extWtRoot)],
+      });
+      await keel.start();
+
+      // Empty workspaceRefs simulates a fresh daemon restart.
+      const workspaceRefs = new Map();
+      const sessionManager = new SessionManager({
+        dataDir,
+        keel,
+        hostConfig,
+        repoRegistry,
+        workspaceRefs,
+      });
+
+      // (a) Dismissing bot-<repoId> resets it to dormant while keeping model & chat history.
+      const botId = `bot-${repo.id}`;
+      await sessionManager.configure(botId, { provider: "anthropic", modelId: "claude-sonnet-5" });
+      sessionManager.recordSessionActivity(botId, {
+        preview: "Earlier chat",
+        unreadDelta: 2,
+        diffSummary: "+1 -0",
+      });
+      keel.store.upsertChatEntry("personal-ade", {
+        id: "bot-hist-1",
+        sessionId: botId,
+        role: "user",
+        text: "Keep this history",
+        source: "text",
+        ts: Date.now(),
+      });
+      sessionManager.select(botId);
+
+      const dismissed = await sessionManager.close(botId, { removeWorktree: false });
+      expect(dismissed).toBe(true);
+      expect(sessionManager.getActiveId()).toBe("meta");
+      const afterDismiss = sessionManager.get(botId);
+      expect(afterDismiss?.lastMessageAt).toBeUndefined();
+      expect(afterDismiss?.lastMessagePreview).toBeUndefined();
+      expect(afterDismiss?.diffSummary).toBeUndefined();
+      expect(afterDismiss?.unreadCount).toBe(0);
+      expect(afterDismiss?.modelId).toBe("claude-sonnet-5");
+      expect(
+        keel.store.listChatEntries("personal-ade", { sessionId: botId, limit: 10 }).entries.length,
+      ).toBe(1);
+
+      // (b) Archiving a worktree session after restart still releases the git worktree on disk.
+      const wtProvider = keel.getWorkspaceProvider("git-worktree")!;
+      const ref = await wtProvider.acquire({ taskId: "wt-restart", basePath: repoDir });
+      expect(existsSync(ref.path)).toBe(true);
+      const wtSess = sessionManager.registerWorkerSession({
+        taskId: "t-wt-restart",
+        title: "wt-restart",
+        agentKind: "pi",
+        cwd: ref.path,
+        worktreeBranch: ref.branch,
+        worktreePath: ref.path,
+        repoId: repo.id,
+        repoName: repo.name,
+      });
+      expect(workspaceRefs.size).toBe(0);
+
+      const archived = await sessionManager.close(wtSess.id, { removeWorktree: true });
+      expect(archived).toBe(true);
+      expect(existsSync(ref.path)).toBe(false);
+      expect(sessionManager.get(wtSess.id)).toBeUndefined();
+
+      await keel.stop();
+    } finally {
+      rmSync(wsDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(extWtRoot, { recursive: true, force: true });
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
 });

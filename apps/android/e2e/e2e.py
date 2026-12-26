@@ -202,18 +202,28 @@ def main() -> None:
         time.sleep(0.5)
         snap("06-mission-diff.png")
 
-        # Back to Chat Home -> 07 Orca 3-level ChatTreeDrawer (zero IME hijack!)
+        # Back to Chat Home -> 07 Orca-inspired Active | Repos Drawer (zero IME hijack!)
         must_tap_desc("Back")
         wait_for("Meta Coordinator", timeout=10.0)
         must_tap_desc("Open chat and worktree tree")
         wait_for("Chats & Repos", timeout=10.0)
+        wait_for("Active (", timeout=10.0)
         wait_for("feat/auth-refresh", timeout=10.0)
         time.sleep(0.5)
         ime_state = shell("dumpsys input_method | grep mInputShown=true", check=False)
         assert "mInputShown=true" not in ime_state, f"Drawer hijacked keyboard: {ime_state}"
         snap("07-chat-tree-drawer.png")
 
-        # 08 Cut into worktree chat from drawer (☰ still visible!) & steer worker
+        # 07b Repos tab -> indented collapsible worktree rail (still zero IME hijack!)
+        must_tap_desc("Repos workspaces tab")
+        wait_for("2 worktrees", timeout=10.0)
+        wait_for("feat/auth-refresh", timeout=10.0)
+        time.sleep(0.4)
+        ime_state = shell("dumpsys input_method | grep mInputShown=true", check=False)
+        assert "mInputShown=true" not in ime_state, f"Repos tab hijacked keyboard: {ime_state}"
+        snap("07b-drawer-repos.png")
+
+        # 08 Cut into worktree chat from Repos indented rail (☰ still visible!) & steer worker
         must_tap_text_contains("feat/auth-refresh")
         wait_for("Return to Meta", timeout=10.0)
         wait_for("Open chat and worktree tree", timeout=10.0)

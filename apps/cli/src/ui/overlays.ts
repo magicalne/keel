@@ -162,6 +162,132 @@ export class PickerOverlay implements Component, Focusable {
   }
 }
 
+export interface PickerTab {
+  id: string;
+  label: string;
+  items: SelectItem[];
+}
+
+export class TabbedPickerOverlay implements Component, Focusable {
+  private _focused = false;
+  private tabIdx = 0;
+  private readonly input = new Input({ prompt: "› ", placeholder: "Search all repos & chats…" });
+  private list: SelectList;
+  private readonly maxVisible: number;
+
+  get focused(): boolean {
+    return this._focused;
+  }
+  set focused(val: boolean) {
+    this._focused = val;
+    this.input.focused = val;
+  }
+
+  constructor(
+    private readonly title: string,
+    private readonly tabs: PickerTab[],
+    private readonly allSearchItems: SelectItem[],
+    private readonly theme: KeelUiTheme,
+    private readonly onSelect: (item: SelectItem) => void,
+    private readonly onCancel: () => void,
+    private readonly onHotkey?: (key: "wt" | "dismiss", item: SelectItem) => void,
+    private readonly footerHint = "Tab view · ↑/↓ move · Enter open · Ctrl+W new wt · Ctrl+X dismiss · Esc close",
+    maxVisible = 10,
+  ) {
+    const termRows = process.stdout.rows ?? 24;
+    this.maxVisible = Math.max(5, Math.min(maxVisible, termRows - 10));
+    this.list = this.buildList(this.currentItems());
+  }
+
+  private currentItems(): SelectItem[] {
+    const q = this.input.getValue().trim();
+    if (q) {
+      return fuzzyFilter(
+        this.allSearchItems,
+        q,
+        (it) => `${it.label} ${it.description ?? ""} ${it.value}`,
+      );
+    }
+    return this.tabs[this.tabIdx]?.items ?? [];
+  }
+
+  private buildList(items: SelectItem[]): SelectList {
+    const list = new SelectList(items, this.maxVisible, this.theme.selectList);
+    list.onSelect = (item) => this.onSelect(item);
+    list.onCancel = () => this.onCancel();
+    return list;
+  }
+
+  private rebuildList(): void {
+    this.list = this.buildList(this.currentItems());
+  }
+
+  invalidate(): void {
+    this.input.invalidate();
+    this.list.invalidate();
+  }
+
+  render(width: number): string[] {
+    const boxW = Math.max(46, Math.min(width - 2, 84));
+    const innerW = Math.max(20, boxW - 4);
+    const searching = this.input.getValue().trim().length > 0;
+    const tabRow = this.tabs
+      .map((t, i) => {
+        if (!searching && i === this.tabIdx) {
+          return this.theme.bold(this.theme.primary(`[${t.label}]`));
+        }
+        return this.theme.muted(` ${t.label} `);
+      })
+      .join("   ");
+    const tabBar = searching ? `${tabRow}   ${this.theme.cyan("(searching all)")}` : tabRow;
+    const inputLines = this.input.render(innerW);
+    const listLines = this.list.render(innerW);
+    const body = [
+      tabBar,
+      this.theme.border("─".repeat(innerW)),
+      ...inputLines,
+      this.theme.border("─".repeat(innerW)),
+      ...listLines,
+    ];
+    return frameLines(this.title, body, this.footerHint, boxW, this.theme);
+  }
+
+  handleInput(data: string): void {
+    if (matchesKey(data, "escape")) {
+      this.onCancel();
+      return;
+    }
+    if (matchesKey(data, "tab")) {
+      if (this.tabs.length > 1) {
+        this.tabIdx = (this.tabIdx + 1) % this.tabs.length;
+        this.rebuildList();
+      }
+      return;
+    }
+    if (matchesKey(data, "ctrl+w") && this.onHotkey) {
+      const sel = this.list.getSelectedItem();
+      if (sel) this.onHotkey("wt", sel);
+      return;
+    }
+    if (matchesKey(data, "ctrl+x") && this.onHotkey) {
+      const sel = this.list.getSelectedItem();
+      if (sel) this.onHotkey("dismiss", sel);
+      return;
+    }
+    if (
+      matchesKey(data, "up") ||
+      matchesKey(data, "down") ||
+      matchesKey(data, "enter") ||
+      matchesKey(data, "return")
+    ) {
+      this.list.handleInput(data);
+      return;
+    }
+    this.input.handleInput(data);
+    this.rebuildList();
+  }
+}
+
 export class TextPromptOverlay implements Component, Focusable {
   private _focused = false;
   private readonly input: Input;
@@ -476,7 +602,7 @@ export class HelpOverlay implements Component, Focusable {
       t.bold(t.secondary("KEYBOARD SHORTCUTS")),
       `  ${t.cyan("Ctrl+T")}            Voice Mode & local TTS settings  ${t.muted("(/voice)")}`,
       `  ${t.cyan("Ctrl+P")}            Switch model for active session  ${t.muted("(/model)")}`,
-      `  ${t.cyan("Ctrl+K / Ctrl+L")}   Open chat & worktree tree  ${t.muted("(/switch /chats)")}`,
+      `  ${t.cyan("Ctrl+K / Ctrl+L")}   Active | Repos switcher (Tab view, Ctrl+W wt, Ctrl+X dismiss)`,
       `  ${t.cyan("Ctrl+G")}            Cut into latest repo/worktree chat  ${t.muted("(/in)")}`,
       `  ${t.cyan("Ctrl+B")}            Pop back to previous chat / Meta  ${t.muted("(/back)")}`,
       `  ${t.cyan("Alt+↑ / Alt+↓")}     Cycle chats & worktrees in tree  ${t.muted("(/prev /next)")}`,
@@ -501,7 +627,9 @@ export class HelpOverlay implements Component, Focusable {
       "",
       t.bold(t.secondary("SLASH COMMANDS")),
       `  ${t.primary("/pair")}              Show scannable Android QR pairing code`,
-      `  ${t.primary("/switch /chats")}    Open hierarchical chat & worktree tree`,
+      `  ${t.primary("/switch /chats")}    Open Active | Repos switcher (type to search all)`,
+      `  ${t.primary("/hide /dismiss")}    Dismiss idle repo chat back to Repos`,
+      `  ${t.primary("/tidy")}             Dismiss all quiet idle repo chats`,
       `  ${t.primary("/in [target]")}      Cut into a repo #main or worktree chat`,
       `  ${t.primary("/back")}             Pop back to previous chat or Meta`,
       `  ${t.primary("/agent")}             Choose default agent or spawn repo/worktree session`,

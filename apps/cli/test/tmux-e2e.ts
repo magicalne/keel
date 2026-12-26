@@ -280,22 +280,35 @@ async function runPiAttachTest(cols: number, rows: number): Promise<void> {
       await Bun.sleep(150);
     }
 
-    // 3b. Ctrl+K opens hierarchical Orca 3-level Chats & Worktree Tree picker
+    // 3b. Ctrl+K opens tabbed Active | Repos switcher
     tmux("send-keys", "-t", session, "C-k");
     const treePane = await waitForPane(session, "Chats & Worktree Tree");
     if (
       !treePane.includes("Chats & Worktree Tree") ||
+      !treePane.includes("Active (") ||
+      !treePane.includes("Repos (") ||
       !treePane.includes("Meta Coordinator") ||
-      !treePane.includes("demo  #main") ||
-      !treePane.includes("feat/auth-refresh") ||
-      !treePane.includes("New worktree in demo")
+      !treePane.includes("feat/auth-refresh")
     ) {
-      throw new Error(`Ctrl+K tree picker missing hierarchy at ${cols}x${rows}:\n${treePane}`);
+      throw new Error(`Ctrl+K Active tab missing expected items at ${cols}x${rows}:\n${treePane}`);
     }
-    saveSnap(`cli-${cols}x${rows}-05-tree-picker.txt`, treePane);
+    saveSnap(`cli-${cols}x${rows}-05-active-picker.txt`, treePane);
 
-    // Select `↳ feat/auth-refresh` (Meta -> demo #main -> feat/auth-refresh)
-    tmux("send-keys", "-t", session, "Down", "Down", "Enter");
+    // Tab switches to Repos view showing demo #main + indented ↳ feat/auth-refresh (no + New worktree spam row)
+    tmux("send-keys", "-t", session, "Tab");
+    const reposPane = await waitForPane(session, "demo  #main");
+    if (
+      !reposPane.includes("demo  #main") ||
+      !reposPane.includes("↳") ||
+      !reposPane.includes("feat/auth-refresh") ||
+      reposPane.includes("New worktree in demo")
+    ) {
+      throw new Error(`Ctrl+K Repos tab layout mismatch at ${cols}x${rows}:\n${reposPane}`);
+    }
+    saveSnap(`cli-${cols}x${rows}-05b-repos-picker.txt`, reposPane);
+
+    // Select `↳ feat/auth-refresh` (demo #main -> feat/auth-refresh)
+    tmux("send-keys", "-t", session, "Down", "Enter");
     const wtPane = await waitForPane(session, "feat/auth-refresh");
     if (!wtPane.includes("Cut into") || !wtPane.includes("Ctrl+B back")) {
       throw new Error(`Worktree cut-in missing divider or lineage at ${cols}x${rows}:\n${wtPane}`);
