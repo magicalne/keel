@@ -20,17 +20,17 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -44,8 +44,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -57,27 +55,21 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.keel.app.data.ConnectionsStore
-import dev.keel.app.data.KeelClient
 import dev.keel.app.data.KeelNotifier
 import dev.keel.app.data.PairLinkParser
 import dev.keel.app.data.SavedConnection
 import dev.keel.app.protocol.ClientCommandDto
 import dev.keel.app.ui.components.ChatTreeDrawer
-import dev.keel.app.ui.components.KeelFloatingDock
-import dev.keel.app.ui.components.KeelTab
-import dev.keel.app.ui.components.KeelTopBar
 import dev.keel.app.ui.components.ModelConfigSheet
+import dev.keel.app.ui.components.SessionDiffSheet
 import dev.keel.app.ui.components.SettingsSheet
 import dev.keel.app.ui.components.VoiceStageOverlay
-import dev.keel.app.ui.components.WorkspaceSessionSheet
-import dev.keel.app.ui.screens.FeedScreen
 import dev.keel.app.ui.screens.MissionWorkspaceScreen
-import dev.keel.app.ui.screens.NowScreen
+import dev.keel.app.ui.screens.MissionsHubScreen
 import dev.keel.app.ui.screens.PairingScreen
 import dev.keel.app.ui.screens.TalkScreen
 import dev.keel.app.ui.theme.KeelTheme
 import dev.keel.app.ui.theme.isDarkTheme
-import dev.keel.app.voice.VoiceController
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -93,6 +85,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class AppRoute {
   HOME,
+  MISSIONS,
   MISSION,
   PAIRING,
 }
@@ -106,13 +99,13 @@ private fun KeelAppRoot(store: ConnectionsStore) {
   val activeConn = connections.firstOrNull { it.id == activeId }
 
   var route by remember { mutableStateOf(if (activeConn == null) AppRoute.PAIRING else AppRoute.HOME) }
-  var activeTab by remember { mutableStateOf(KeelTab.NOW) }
   var selectedRootTaskId by remember { mutableStateOf<String?>(null) }
   var missionInitialSegment by remember { mutableStateOf("workers") }
+  var missionReturnRoute by remember { mutableStateOf(AppRoute.HOME) }
   var showSettings by remember { mutableStateOf(false) }
-  var showWorkspaceSheet by remember { mutableStateOf(false) }
   var showModelSheet by remember { mutableStateOf(false) }
-  var textMode by remember { mutableStateOf(false) }
+  var showDiffSheet by remember { mutableStateOf(false) }
+
   val app = remember { context.applicationContext as KeelApplication }
   val client = app.client
   val state by client.state.collectAsState()
@@ -123,7 +116,14 @@ private fun KeelAppRoot(store: ConnectionsStore) {
   var draft by remember { mutableStateOf("") }
   var chatBackStack by remember { mutableStateOf(listOf("meta")) }
   val drawerState = rememberDrawerState(DrawerValue.Closed)
+  val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
+
+  LaunchedEffect(state.lastNotice) {
+    val msg = state.lastNotice ?: return@LaunchedEffect
+    snackbarHostState.showSnackbar(msg)
+    client.clearNotice()
+  }
 
   val openChatSession: (String, Boolean) -> Unit = { sid, resetToMeta ->
     chatBackStack = when {
@@ -132,7 +132,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
       else -> chatBackStack.filterNot { it == sid } + sid
     }
     client.send(ClientCommandDto.SessionSelect(sessionId = sid))
-    activeTab = KeelTab.TALK
+    route = AppRoute.HOME
   }
 
   val popChatBack: () -> Unit = {
@@ -156,14 +156,18 @@ private fun KeelAppRoot(store: ConnectionsStore) {
   }
 
   BackHandler(
-    enabled = route == AppRoute.HOME &&
-      !voiceStageOpen &&
-      (drawerState.isOpen || (activeTab == KeelTab.TALK && state.activeSessionId != "meta")),
+    enabled = !voiceStageOpen && (
+      route == AppRoute.MISSIONS ||
+        route == AppRoute.MISSION ||
+        drawerState.isOpen ||
+        (route == AppRoute.HOME && state.activeSessionId != "meta")
+      ),
   ) {
-    if (drawerState.isOpen) {
-      scope.launch { drawerState.close() }
-    } else {
-      popChatBack()
+    when {
+      drawerState.isOpen -> scope.launch { drawerState.close() }
+      route == AppRoute.MISSION -> route = missionReturnRoute
+      route == AppRoute.MISSIONS -> route = AppRoute.HOME
+      else -> popChatBack()
     }
   }
 
@@ -183,13 +187,19 @@ private fun KeelAppRoot(store: ConnectionsStore) {
     client.connect(conn)
   }
 
-  val openMission: (String, String?) -> Unit = { rootId, focusTaskId ->
+  val openMission: (String, String?, AppRoute) -> Unit = { rootId, focusTaskId, from ->
     selectedRootTaskId = rootId
     missionInitialSegment = "workers"
+    missionReturnRoute = from
     val inspectId = focusTaskId ?: state.tasks.values.firstOrNull { it.parentTaskId == rootId }?.id ?: rootId
     client.send(ClientCommandDto.TaskInspect(taskId = inspectId, lod = 2))
     client.send(ClientCommandDto.WorktreeDiff(taskId = inspectId))
     route = AppRoute.MISSION
+  }
+
+  val openStandaloneDiff: () -> Unit = {
+    client.send(ClientCommandDto.WorktreeDiff(sessionId = state.activeSessionId))
+    showDiffSheet = true
   }
 
   val pendingCount = state.pendingApprovals.size
@@ -230,6 +240,38 @@ private fun KeelAppRoot(store: ConnectionsStore) {
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
     if (granted) startVoiceSession()
+  }
+
+  val triggerVoice: () -> Unit = {
+    if (activeConn != null) {
+      val hasMic = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO,
+      ) == PackageManager.PERMISSION_GRANTED
+      if (hasMic) startVoiceSession() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+  }
+
+  val submitComposer: () -> Unit = {
+    val msg = draft.trim()
+    if (msg.isNotEmpty()) {
+      draft = ""
+      when (msg) {
+        "/model" -> showModelSheet = true
+        "/diff", "/review" -> openStandaloneDiff()
+        "/missions", "/activity", "/feed" -> route = AppRoute.MISSIONS
+        "/meta" -> openChatSession("meta", true)
+        "/new" -> client.send(ClientCommandDto.SessionReset(sessionId = state.activeSessionId))
+        "/compact" -> client.send(ClientCommandDto.SessionCompact(sessionId = state.activeSessionId))
+        else -> client.send(
+          ClientCommandDto.Chat(
+            text = msg,
+            source = "text",
+            sessionId = state.activeSessionId,
+          ),
+        )
+      }
+    }
   }
 
   LaunchedEffect(activeConn?.id) {
@@ -298,6 +340,27 @@ private fun KeelAppRoot(store: ConnectionsStore) {
             )
           }
 
+          AppRoute.MISSIONS -> Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .statusBarsPadding(),
+          ) {
+            MissionsHubScreen(
+              state = state,
+              onBack = { route = AppRoute.HOME },
+              onOpenSettings = { showSettings = true },
+              onApprove = { id ->
+                client.send(ClientCommandDto.ApprovalDecide(approvalId = id, decision = "approved"))
+              },
+              onDeny = { id ->
+                client.send(ClientCommandDto.ApprovalDecide(approvalId = id, decision = "denied"))
+              },
+              onInspectMission = { rootId, focusId ->
+                openMission(rootId, focusId, AppRoute.MISSIONS)
+              },
+            )
+          }
+
           AppRoute.MISSION -> {
             val rootId = selectedRootTaskId
             val rootTask = rootId?.let { state.tasks[it] } ?: state.tasks.values.firstOrNull { it.rootTaskId == rootId }
@@ -317,7 +380,7 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                   diffResult = state.activeDiff,
                   lastShipResult = state.lastShipResult,
                   initialSegment = missionInitialSegment,
-                  onBack = { route = AppRoute.HOME },
+                  onBack = { route = missionReturnRoute },
                   onSendMessage = { rId, toId, text ->
                     client.send(ClientCommandDto.AgentMessage(rootTaskId = rId, toId = toId, text = text))
                   },
@@ -325,7 +388,6 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                     val match = state.sessions.firstOrNull { it.taskId == tid }
                     if (match != null) {
                       openChatSession(match.id, false)
-                      route = AppRoute.HOME
                     }
                   },
                   onInterruptTask = { tid ->
@@ -374,10 +436,11 @@ private fun KeelAppRoot(store: ConnectionsStore) {
 
           AppRoute.HOME -> ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = route == AppRoute.HOME && activeTab == KeelTab.TALK && !voiceStageOpen,
+            gesturesEnabled = route == AppRoute.HOME && !voiceStageOpen,
             drawerContent = {
               ChatTreeDrawer(
                 state = state,
+                isOpen = drawerState.isOpen,
                 onSelectSession = { sid -> openChatSession(sid, sid == "meta") },
                 onOpenRepoMain = { repo ->
                   client.send(ClientCommandDto.RepoOpen(idOrPath = repo.id))
@@ -393,176 +456,80 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                       worktreeName = branchName,
                     ),
                   )
-                  activeTab = KeelTab.TALK
                 },
-                onOpenWorkspaceSheet = { showWorkspaceSheet = true },
+                onCloseWorktree = { sid ->
+                  client.send(ClientCommandDto.SessionClose(sessionId = sid, removeWorktree = true))
+                  if (state.activeSessionId == sid) openChatSession("meta", true)
+                },
+                onOpenMissions = { route = AppRoute.MISSIONS },
+                onOpenSettings = { showSettings = true },
                 onClose = { scope.launch { drawerState.close() } },
               )
             },
           ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-            Column(
+            Box(
               modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
             ) {
-              if (activeTab != KeelTab.TALK) {
-                KeelTopBar(
-                  title = when (activeTab) {
-                    KeelTab.NOW -> "Keel"
-                    KeelTab.TALK -> "Talk"
-                    KeelTab.FEED -> "Feed"
-                  },
-                  subtitle = state.activeRepo?.let { r ->
-                    if (r.branch != null) "${r.name} · ${r.branch}" else r.name
-                  } ?: state.activeSession?.title,
-                  machineName = state.machine,
-                  linkStatus = state.linkStatus,
-                  onOpenSettings = { showSettings = true },
-                  onOpenWorkspace = { showWorkspaceSheet = true },
-                )
-              }
-
-              AnimatedContent(
-                targetState = activeTab,
-                transitionSpec = { fadeIn(effects) togetherWith fadeOut(effects) },
-                modifier = Modifier.weight(1f).fillMaxSize(),
-                label = "homeTab",
-              ) { tab ->
-                when (tab) {
-                  KeelTab.NOW -> NowScreen(
-                    state = state,
-                    onApprove = { id ->
-                      client.send(ClientCommandDto.ApprovalDecide(approvalId = id, decision = "approved"))
-                    },
-                    onDeny = { id ->
-                      client.send(ClientCommandDto.ApprovalDecide(approvalId = id, decision = "denied"))
-                    },
-                    onInspectMission = { rootId, focusId -> openMission(rootId, focusId) },
-                  )
-
-                  KeelTab.TALK -> TalkScreen(
-                    state = state,
-                    onOpenMission = { rootId -> openMission(rootId, null) },
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onSelectSession = { sid -> openChatSession(sid, sid == "meta") },
-                    onGoMeta = { openChatSession("meta", true) },
-                    onNavigateBack = { popChatBack() },
-                    onCreateWorktree = { repoId, branchName ->
-                      client.send(
-                        ClientCommandDto.SessionCreate(
-                          agentKind = state.defaultAgent,
-                          repoIdOrPath = repoId,
-                          title = branchName,
-                          useWorktree = true,
-                          worktreeName = branchName,
-                        ),
-                      )
-                    },
-                    onOpenSettings = { showSettings = true },
-                    onOpenModelConfig = { showModelSheet = true },
-                    onOpenReview = {
-                      val rootId = state.tasks.values.firstOrNull { it.id == state.activeSession?.taskId }?.rootTaskId
-                        ?: state.tasks.values.firstOrNull()?.rootTaskId
-                      client.send(ClientCommandDto.WorktreeDiff(sessionId = state.activeSessionId))
-                      if (rootId != null) {
-                        selectedRootTaskId = rootId
-                        missionInitialSegment = "changes"
-                        route = AppRoute.MISSION
-                      } else {
-                        showWorkspaceSheet = true
-                      }
-                    },
-                  )
-
-                  KeelTab.FEED -> FeedScreen(
-                    events = state.feedEvents,
-                    onOpenTask = { tid ->
-                      val rootId = state.tasks[tid]?.rootTaskId ?: tid
-                      openMission(rootId, tid)
-                    },
-                  )
-                }
-              }
-            }
-
-            // Soft vertical scrim so scrolled cards melt smoothly behind the floating dock
-            Box(
-              modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(118.dp)
-                .background(
-                  Brush.verticalGradient(
-                    colors = listOf(
-                      Color.Transparent,
-                      cs.background.copy(alpha = 0.78f),
-                      cs.background,
+              TalkScreen(
+                state = state,
+                draft = draft,
+                onDraftChange = { draft = it },
+                onSendText = submitComposer,
+                onStartVoice = triggerVoice,
+                onAbort = { client.send(ClientCommandDto.Abort(sessionId = state.activeSessionId)) },
+                onOpenMission = { rootId -> openMission(rootId, null, AppRoute.HOME) },
+                onOpenMissionsHub = { route = AppRoute.MISSIONS },
+                onApprove = { id ->
+                  client.send(ClientCommandDto.ApprovalDecide(approvalId = id, decision = "approved"))
+                },
+                onDeny = { id ->
+                  client.send(ClientCommandDto.ApprovalDecide(approvalId = id, decision = "denied"))
+                },
+                onOpenDrawer = { scope.launch { drawerState.open() } },
+                onSelectSession = { sid -> openChatSession(sid, sid == "meta") },
+                onGoMeta = { openChatSession("meta", true) },
+                onCreateWorktree = { repoId, branchName ->
+                  client.send(
+                    ClientCommandDto.SessionCreate(
+                      agentKind = state.defaultAgent,
+                      repoIdOrPath = repoId,
+                      title = branchName,
+                      useWorktree = true,
+                      worktreeName = branchName,
                     ),
-                  ),
-                ),
-            )
-
-            KeelFloatingDock(
-              activeTab = activeTab,
-              pendingDecisions = state.pendingApprovals.size,
-              textMode = textMode,
-              draft = draft,
-              repos = state.repos,
-              onSelectTab = { activeTab = it },
-              onToggleTextMode = { textMode = it },
-              onDraftChange = { draft = it },
-              onSendText = {
-                val msg = draft.trim()
-                if (msg.isNotEmpty()) {
-                  draft = ""
-                  textMode = false
-                  when {
-                    msg == "/switch" || msg == "/repo" -> showWorkspaceSheet = true
-                    msg == "/model" -> showModelSheet = true
-                    msg == "/new" -> client.send(ClientCommandDto.SessionReset(sessionId = state.activeSessionId))
-                    msg == "/compact" -> client.send(ClientCommandDto.SessionCompact(sessionId = state.activeSessionId))
-                    msg == "/review" -> {
-                      client.send(ClientCommandDto.WorktreeDiff(sessionId = state.activeSessionId))
-                      val rootId = state.tasks.values.firstOrNull()?.rootTaskId
-                      if (rootId != null) {
-                        selectedRootTaskId = rootId
-                        missionInitialSegment = "changes"
-                        route = AppRoute.MISSION
-                      }
-                    }
-                    else -> client.send(
-                      ClientCommandDto.Chat(
-                        text = msg,
-                        source = "text",
-                        sessionId = state.activeSessionId,
-                      ),
-                    )
-                  }
-                }
-              },
-              onStartVoice = {
-                if (activeConn != null) {
-                  val hasMic = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO,
-                  ) == PackageManager.PERMISSION_GRANTED
-                  if (hasMic) {
-                    startVoiceSession()
-                  } else {
-                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                  }
-                }
-              },
-              modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+                  )
+                },
+                onArchiveSession = { sid ->
+                  client.send(ClientCommandDto.SessionClose(sessionId = sid, removeWorktree = true))
+                  openChatSession("meta", true)
+                },
+                onOpenSettings = { showSettings = true },
+                onOpenModelConfig = { showModelSheet = true },
+                onOpenDiff = openStandaloneDiff,
+                onCompactSession = { client.send(ClientCommandDto.SessionCompact(sessionId = state.activeSessionId)) },
+                onNewSession = { client.send(ClientCommandDto.SessionReset(sessionId = state.activeSessionId)) },
+              )
             }
           }
         }
+      }
+
+      // Global SnackbarHost so daemon errors & notices are never silently swallowed
+      SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .navigationBarsPadding()
+          .padding(start = 16.dp, end = 16.dp, bottom = 74.dp),
+      ) { data ->
+        Snackbar(
+          snackbarData = data,
+          shape = RoundedCornerShape(14.dp),
+          containerColor = cs.surfaceContainerHighest,
+          contentColor = cs.onSurface,
+        )
       }
 
       AnimatedVisibility(
@@ -602,48 +569,52 @@ private fun KeelAppRoot(store: ConnectionsStore) {
           onClose = {
             voiceController.stop()
             voiceStageOpen = false
+            route = AppRoute.HOME
           },
         )
       }
 
-      if (showWorkspaceSheet) {
-        WorkspaceSessionSheet(
-          workspaceDir = state.workspaceDir,
-          activeSessionId = state.activeSessionId,
-          sessions = state.sessions,
-          repos = state.repos,
-          agents = state.agents,
-          defaultAgent = state.defaultAgent,
-          onSelectSession = { sid ->
-            client.send(ClientCommandDto.SessionSelect(sessionId = sid))
-            activeTab = KeelTab.TALK
-          },
-          onCloseSession = { sid, rmWt ->
-            client.send(ClientCommandDto.SessionClose(sessionId = sid, removeWorktree = rmWt))
-          },
-          onCreateSession = { agentKind, repoIdOrPath, useWorktree, wtName, prompt ->
+      if (showDiffSheet) {
+        val sess = state.activeSession
+        val title = when {
+          !sess?.worktreeBranch.isNullOrBlank() -> sess!!.worktreeBranch!!
+          !sess?.repoName.isNullOrBlank() -> "${sess!!.repoName} #main"
+          else -> state.activeRepo?.name ?: "Session"
+        }
+        SessionDiffSheet(
+          sessionId = state.activeSessionId,
+          title = title,
+          isWorktree = !sess?.worktreePath.isNullOrBlank(),
+          diffResult = state.activeDiff,
+          lastShipResult = state.lastShipResult,
+          onSendFeedback = { filePath, comment ->
             client.send(
-              ClientCommandDto.SessionCreate(
-                agentKind = agentKind,
-                repoIdOrPath = repoIdOrPath,
-                useWorktree = useWorktree,
-                worktreeName = wtName,
-                prompt = prompt,
+              ClientCommandDto.WorktreeFeedback(
+                sessionId = state.activeSessionId,
+                taskId = sess?.taskId,
+                filePath = filePath,
+                comment = comment,
               ),
             )
-            activeTab = KeelTab.TALK
           },
-          onOpenRepo = { idOrPath ->
-            client.send(ClientCommandDto.RepoOpen(idOrPath = idOrPath))
+          onShip = { action, msg ->
+            client.send(
+              ClientCommandDto.WorktreeShip(
+                action = action,
+                sessionId = state.activeSessionId,
+                taskId = sess?.taskId,
+                message = msg,
+                title = msg,
+              ),
+            )
           },
-          onImportRepo = { path ->
-            client.send(ClientCommandDto.RepoImport(path = path, activate = true))
+          onArchiveWorktree = {
+            if (sess != null && sess.id != "meta") {
+              client.send(ClientCommandDto.SessionClose(sessionId = sess.id, removeWorktree = true))
+              openChatSession("meta", true)
+            }
           },
-          onRemoveRepo = { id ->
-            client.send(ClientCommandDto.RepoRemove(id = id))
-          },
-          onCompletePath = { prefix -> client.completePaths(prefix) },
-          onDismiss = { showWorkspaceSheet = false },
+          onDismiss = { showDiffSheet = false },
         )
       }
 

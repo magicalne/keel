@@ -354,6 +354,36 @@ object KeelIcons {
     }
   }
 
+  val MoreVert: ImageVector by lazy {
+    strokeIcon("MoreVert") {
+      for (cy in listOf(5f, 12f, 19f)) {
+        path(fill = SolidColor(Color.White)) {
+          moveTo(12f, cy - 1.6f)
+          arcTo(1.6f, 1.6f, 0f, true, true, 11.99f, cy - 1.6f)
+          close()
+        }
+      }
+    }
+  }
+
+  val Search: ImageVector by lazy {
+    strokeIcon("Search") {
+      path(
+        stroke = SolidColor(Color.White),
+        strokeLineWidth = 2f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+      ) {
+        moveTo(11f, 4.5f)
+        arcTo(6.5f, 6.5f, 0f, true, false, 11f, 17.5f)
+        arcTo(6.5f, 6.5f, 0f, true, false, 11f, 4.5f)
+        close()
+        moveTo(16f, 16f)
+        lineTo(20f, 20f)
+      }
+    }
+  }
+
   val Plus: ImageVector by lazy {
     strokeIcon("Plus") {
       path(

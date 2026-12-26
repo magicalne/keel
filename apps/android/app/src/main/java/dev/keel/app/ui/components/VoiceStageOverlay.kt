@@ -29,6 +29,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -43,7 +45,9 @@ import androidx.compose.material3.TonalToggleButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -175,6 +179,7 @@ fun VoiceStageOverlay(
     }
 
     if (slottedRepos.isNotEmpty()) {
+      var targetMenuOpen by remember { mutableStateOf(false) }
       Spacer(Modifier.height(12.dp))
       Row(
         modifier = Modifier
@@ -196,6 +201,44 @@ fun VoiceStageOverlay(
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
           )
+        }
+        if (slottedRepos.size > 4) {
+          Box {
+            Surface(
+              onClick = { targetMenuOpen = true },
+              shape = CircleShape,
+              color = cs.secondaryContainer,
+              modifier = Modifier.semantics { contentDescription = "All voice targets" },
+            ) {
+              Text(
+                text = "All (${slottedRepos.size}) ▾",
+                style = MaterialTheme.typography.labelMediumEmphasized,
+                color = cs.onSecondaryContainer,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+              )
+            }
+            DropdownMenu(
+              expanded = targetMenuOpen,
+              onDismissRequest = { targetMenuOpen = false },
+            ) {
+              slottedRepos.forEachIndexed { idx, repo ->
+                DropdownMenuItem(
+                  text = {
+                    Text(
+                      text = "${idx + 1} · ${repo.name}",
+                      fontWeight = if (repo.id == voiceTarget) FontWeight.Bold else FontWeight.Normal,
+                      color = if (repo.id == voiceTarget) cs.primary else cs.onSurface,
+                    )
+                  },
+                  onClick = {
+                    targetMenuOpen = false
+                    onSelectVoiceTarget(repo.id)
+                  },
+                )
+              }
+            }
+          }
         }
         slottedRepos.forEachIndexed { idx, repo ->
           val selected = repo.id == voiceTarget
@@ -296,9 +339,17 @@ fun VoiceStageOverlay(
     )
 
     if (!lastAssistantReply.isNullOrBlank()) {
+      val cleanReply = remember(lastAssistantReply) {
+        lastAssistantReply
+          .replace("```", " ")
+          .replace("`", "")
+          .replace("**", "")
+          .replace(Regex("^#+\\s*", RegexOption.MULTILINE), "")
+          .trim()
+      }
       Spacer(Modifier.height(14.dp))
       Text(
-        text = lastAssistantReply.take(140),
+        text = cleanReply.take(140),
         style = MaterialTheme.typography.bodyMedium,
         color = cs.onSurfaceVariant.copy(alpha = 0.85f),
         textAlign = TextAlign.Center,

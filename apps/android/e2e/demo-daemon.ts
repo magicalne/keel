@@ -235,7 +235,7 @@ const runtime: DurableRuntime = {
       sm.attachWorkerHandle(agySess.id, fakeAgy, agyHandleId);
       sm.recordWorkerEvent(agySess.id, {
         type: "final",
-        text: "Patched src/auth/refresh.ts with a 15m silent rotation window (+8 -2). Ready for staging migration approval.",
+        text: "Patched `src/auth/refresh.ts` with a **15m silent rotation window** (+8 -2). Ready for staging migration approval.",
       });
       sm.recordSessionActivity(agySess.id, { diffSummary: "+8 -2" });
 
@@ -316,6 +316,7 @@ const runtime: DurableRuntime = {
         keel.tasks.transition(tAgy.id, "waiting_approval", {
           lod0Summary: "awaiting approval for staging migration",
         });
+        keel.projections.setAgentStatus("idle", "");
       }, 450);
     } else {
       const replyEntry = {

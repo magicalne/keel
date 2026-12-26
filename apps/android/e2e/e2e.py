@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless Android E2E driver + 18-screenshot end-to-end verification for Keel."""
+"""Headless Android E2E driver for Keel Chat-First redesign (16 screenshots)."""
 
 import html
 import os
@@ -41,15 +41,11 @@ def summarize_xml(xml: str) -> str:
 
 
 def dump(dismiss_system_dialogs: bool = True) -> str:
-    logged_err = False
     for _ in range(6):
         shell("rm -f /sdcard/keel-ui.xml", check=False)
-        res = shell("uiautomator dump /sdcard/keel-ui.xml", check=False)
+        shell("uiautomator dump /sdcard/keel-ui.xml", check=False)
         out = shell("cat /sdcard/keel-ui.xml", check=False)
         if "<hierarchy" not in out:
-            if not logged_err and res.strip():
-                print(f"[e2e] uiautomator dump retry: {res.strip()[:140]}")
-                logged_err = True
             time.sleep(0.5)
             continue
         xml = html.unescape(out)
@@ -64,7 +60,7 @@ def dump(dismiss_system_dialogs: bool = True) -> str:
             if 'text="Close app"' in xml and PKG not in xml:
                 pos = center_of(xml, r'text="Close app"')
                 if pos:
-                    print("[e2e] dismissed non-Keel Android crash dialog (Close app)")
+                    print("[e2e] dismissed non-Keel crash dialog")
                     tap(*pos)
                     time.sleep(0.6)
                     continue
@@ -103,17 +99,6 @@ def must_tap_pattern(label: str, pattern: str, timeout: float = 12.0) -> None:
     raise AssertionError(f"Timed out tapping {label}. {summarize_xml(last)}")
 
 
-def tap_desc(desc: str, timeout: float = 12.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        pos = center_of(dump(), rf'content-desc="{re.escape(desc)}"')
-        if pos:
-            tap(*pos)
-            return True
-        time.sleep(0.5)
-    return False
-
-
 def must_tap_desc(desc: str, timeout: float = 12.0) -> None:
     must_tap_pattern(f'desc="{desc}"', rf'content-desc="{re.escape(desc)}"', timeout=timeout)
 
@@ -138,9 +123,7 @@ def wait_for(substr: str, timeout: float = 18.0) -> str:
         snap("z-failure.png")
     except Exception:
         pass
-    raise AssertionError(
-        f"Timed out waiting for '{substr}' in UI hierarchy. {summarize_xml(last)}"
-    )
+    raise AssertionError(f"Timed out waiting for '{substr}'. {summarize_xml(last)}")
 
 
 def dismiss_ime() -> None:
@@ -160,15 +143,6 @@ def type_text(s: str) -> None:
     shell(f"input text {safe}")
 
 
-def ensure_in_meta() -> None:
-    xml = dump()
-    if 'content-desc="Return to Meta"' in xml:
-        pos = center_of(xml, r'content-desc="Return to Meta"')
-        if pos:
-            tap(*pos)
-            wait_for("Meta Coordinator", timeout=10.0)
-
-
 def main() -> None:
     phase = sys.argv[1] if len(sys.argv) > 1 else "main"
     if phase == "main":
@@ -180,180 +154,181 @@ def main() -> None:
 
         # 01 Pairing
         wait_for("Scan pairing QR code", timeout=25.0)
-        time.sleep(0.6)
+        time.sleep(0.5)
         snap("01-pairing.png")
 
         must_tap_desc("Pair link input")
-        time.sleep(0.4)
+        time.sleep(0.3)
         type_text(PAIR_URL)
-        time.sleep(0.4)
+        time.sleep(0.3)
         if 'content-desc="Connect"' not in dump():
             dismiss_ime()
         must_tap_desc("Connect")
 
-        # 02 Now ready
-        wait_for("Quiet bridge", timeout=15.0)
+        # 02 Chat Home (opens straight into Meta Coordinator!)
+        wait_for("Meta Coordinator", timeout=15.0)
+        wait_for("Message input", timeout=10.0)
         time.sleep(0.5)
-        snap("02-now-ready.png")
+        snap("02-chat-home-empty.png")
 
-        # Send command via keyboard toggle
-        must_tap_desc("Type command")
-        must_tap_desc("Command input")
+        # Send command directly from persistent composer — no keyboard toggle!
+        must_tap_desc("Message input")
         time.sleep(0.3)
         type_text("Fix auth refresh with two workers")
         time.sleep(0.3)
-        must_tap_desc("Send command")
+        must_tap_desc("Send message")
+        dismiss_ime()
 
-        # 03 Now triage (Needs Decision + Grouped Active Mission card)
-        wait_for("NEEDS YOUR DECISION", timeout=15.0)
-        wait_for("Implement token refresh", timeout=10.0)
+        # 03 Chat Home with sticky Approval banner + Live Mission strip + LinkedChatCard
+        wait_for("Launched two isolated workers", timeout=15.0)
+        wait_for("Approve decision", timeout=12.0)
+        wait_for("Active missions", timeout=10.0)
         time.sleep(0.5)
-        snap("03-now-triage.png")
+        snap("03-chat-home-active.png")
 
-        # 04 Mission Workspace -> Workers
-        must_tap_text("Refactor auth refresh flow")
+        # 04 Mission Workspace (Workers / Board / Changes) via Live Mission strip
+        must_tap_desc("Active missions")
         wait_for("Workers segment", timeout=10.0)
-        time.sleep(0.5)
+        time.sleep(0.4)
         snap("04-mission-workers.png")
 
-        # 05 Mission Workspace -> Board
         must_tap_desc("Board segment")
         wait_for("@worker-pi", timeout=10.0)
-        time.sleep(0.5)
+        time.sleep(0.4)
         snap("05-mission-board.png")
 
-        # 06 Mission Workspace -> Changes (real unified diff)
         must_tap_desc("Changes segment")
         wait_for("src/auth/refresh.ts", timeout=10.0)
-        time.sleep(0.6)
+        time.sleep(0.5)
         snap("06-mission-diff.png")
 
-        # 07 Back to Now -> Talk tab (Meta Coordinator + LinkedChatCard)
+        # Back to Chat Home -> 07 Orca 3-level ChatTreeDrawer (zero IME hijack!)
         must_tap_desc("Back")
-        wait_for("NEEDS YOUR DECISION", timeout=10.0)
-        must_tap_desc("Talk tab")
         wait_for("Meta Coordinator", timeout=10.0)
-        wait_for("Launched two isolated workers", timeout=10.0)
-        time.sleep(0.6)
-        snap("07-talk-meta.png")
-
-        # 08 Open Orca 3-level ChatTreeDrawer
         must_tap_desc("Open chat and worktree tree")
-        wait_for("Chats & Worktrees", timeout=10.0)
+        wait_for("Chats & Repos", timeout=10.0)
         wait_for("feat/auth-refresh", timeout=10.0)
         time.sleep(0.5)
-        snap("08-chat-tree-drawer.png")
+        ime_state = shell("dumpsys input_method | grep mInputShown=true", check=False)
+        assert "mInputShown=true" not in ime_state, f"Drawer hijacked keyboard: {ime_state}"
+        snap("07-chat-tree-drawer.png")
 
-        # 09 Cut into worktree chat from drawer & steer worker
+        # 08 Cut into worktree chat from drawer (☰ still visible!) & steer worker
         must_tap_text_contains("feat/auth-refresh")
         wait_for("Return to Meta", timeout=10.0)
-        wait_for("Implement silent 15m token rotation", timeout=10.0)
-        must_tap_desc("Type command")
-        must_tap_desc("Command input")
+        wait_for("Open chat and worktree tree", timeout=10.0)
+        wait_for("src/auth/refresh.ts", timeout=10.0)
+        must_tap_desc("Message input")
         time.sleep(0.3)
         type_text("Add expiry unit test")
         time.sleep(0.3)
-        must_tap_desc("Send command")
+        must_tap_desc("Send message")
+        dismiss_ime()
         wait_for("Updated agy worker", timeout=12.0)
         time.sleep(0.5)
-        snap("09-talk-worktree.png")
+        snap("08-worktree-chat.png")
 
-        # 10 Open sibling dropdown inside worktree chat -> switch to # main
+        # 09 Standalone SessionDiffSheet via ⋮ -> Diff & Ship
+        must_tap_desc("Session actions")
+        wait_for("Diff & Ship", timeout=8.0)
+        must_tap_text_contains("Diff & Ship")
+        wait_for("src/auth/refresh.ts", timeout=10.0)
+        time.sleep(0.5)
+        snap("09-session-diff-sheet.png")
+        must_tap_desc("Close diff")
+
+        # 10 Sibling dropdown inside worktree chat -> switch to # main
         must_tap_desc("Switch worktree or branch")
         wait_for("# main", timeout=10.0)
         wait_for("New worktree in keel", timeout=10.0)
-        time.sleep(0.5)
+        time.sleep(0.4)
         snap("10-sibling-dropdown.png")
         must_tap_text("# main")
-        wait_for("keel · main", timeout=10.0)
+        wait_for("# main ·", timeout=10.0)
 
-        # 11 Return to Meta -> verify passive return-sync pill
+        # 11 Model & Effort sheet reachable from repo #main chat via ⋮!
+        must_tap_desc("Session actions")
+        wait_for("Model & Effort", timeout=8.0)
+        must_tap_text("Model & Effort")
+        wait_for("Model & Agent Controls", timeout=10.0)
+        time.sleep(0.4)
+        snap("11-model-sheet.png")
+        must_tap_desc("Close")
+
+        # 12 Return to Meta -> passive emerald return-sync pill + @repo chips
         must_tap_desc("Return to Meta")
         wait_for("Meta Coordinator", timeout=10.0)
         wait_for("Synced from", timeout=10.0)
-        time.sleep(0.5)
-        snap("11-talk-meta-returned.png")
-
-        # 12 Text composer @repo mention chips
-        must_tap_desc("Type command")
-        must_tap_desc("Command input")
+        must_tap_desc("Message input")
         time.sleep(0.3)
         type_text("@")
         if "@api-gateway" not in dump():
-            shell("input keyevent 77")  # KEYCODE_AT fallback
+            shell("input keyevent 77")
             time.sleep(0.3)
         wait_for("@api-gateway", timeout=10.0)
-        wait_for("@keel", timeout=10.0)
-        time.sleep(0.5)
-        snap("12-composer-at-chips.png")
+        time.sleep(0.4)
+        snap("12-meta-returned-at-chips.png")
+        # Clear draft so mic button returns
+        shell("input keyevent 67")
+        time.sleep(0.2)
         dismiss_ime()
-        if not tap_desc("Switch to voice", timeout=4.0):
-            dismiss_ime()
-            tap_desc("Switch to voice", timeout=3.0)
 
-        # 13 Feed tab (webhooks + collab + approvals)
-        must_tap_desc("Feed tab")
-        wait_for("check_run.completed", timeout=10.0)
-        time.sleep(0.5)
-        snap("13-feed-webhooks.png")
-
-        # 14 Voice Stage Overlay (sticky numbered target pills)
+        # 13 Voice Stage Overlay -> select 1 api-gateway -> closing lands straight in api-gateway chat!
         must_tap_desc("Tap to speak")
         wait_for("Live Voice", timeout=10.0)
         wait_for("1 api-gateway", timeout=10.0)
-        wait_for("2 keel", timeout=10.0)
-        time.sleep(0.7)
-        snap("14-voice-stage.png")
+        time.sleep(0.5)
+        snap("13-voice-stage.png")
         must_tap_text("1 api-gateway")
-        time.sleep(0.4)
+        time.sleep(0.3)
         must_tap_desc("Close voice stage")
+        wait_for("api-gateway", timeout=10.0)
+        must_tap_desc("Return to Meta")
+        wait_for("Meta Coordinator", timeout=10.0)
 
-        # 15 Approve decision -> All clear -> Settings sheet
-        must_tap_desc("Now tab")
-        wait_for("Approve decision", timeout=10.0)
+        # 14 Approve decision directly from Chat Home -> open Missions & Activity hub
         must_tap_desc("Approve decision")
-        wait_for("All clear", timeout=12.0)
-        must_tap_desc("Connection and settings")
-        wait_for("Porcelain Light", timeout=10.0)
-        wait_for("Background Voice (Battery)", timeout=10.0)
-        time.sleep(0.5)
-        snap("15-settings-sheet.png")
-
-        # 16 Switch to Porcelain Light -> Now light
-        must_tap_desc("Porcelain Light")
-        time.sleep(0.4)
-        must_tap_desc("Close settings")
+        time.sleep(0.6)
+        must_tap_desc("Open chat and worktree tree")
+        wait_for("Open missions and feed", timeout=8.0)
+        must_tap_desc("Open missions and feed")
+        wait_for("Missions & Activity", timeout=10.0)
         wait_for("All clear", timeout=10.0)
-        time.sleep(0.5)
-        snap("16-now-light.png")
-
-        # 17 Talk tab in Porcelain Light (Meta)
-        must_tap_desc("Talk tab")
         time.sleep(0.4)
-        ensure_in_meta()
+        snap("14-missions-hub.png")
+        must_tap_desc("Activity segment")
+        wait_for("Approval approved: shell_exec", timeout=10.0)
+        time.sleep(0.4)
+        snap("15-activity-feed.png")
+
+        # 16 Settings (PAIRED PCS visible without scrolling!) + switch Porcelain Light
+        must_tap_desc("Connection and settings")
+        wait_for("PAIRED PCS (LAN)", timeout=10.0)
+        wait_for("Porcelain Light", timeout=10.0)
+        time.sleep(0.4)
+        snap("16-settings-sheet.png")
+        must_tap_desc("Porcelain Light")
+        time.sleep(0.3)
+        must_tap_desc("Close settings")
+        must_tap_desc("Back")
         wait_for("Meta Coordinator", timeout=10.0)
         time.sleep(0.5)
-        snap("17-talk-light.png")
+        snap("17-chat-home-light.png")
 
-        # 18 ChatTreeDrawer in Porcelain Light
         must_tap_desc("Open chat and worktree tree")
-        wait_for("Chats & Worktrees", timeout=10.0)
-        time.sleep(0.5)
+        wait_for("Chats & Repos", timeout=10.0)
+        time.sleep(0.4)
         snap("18-drawer-light.png")
         must_tap_desc("Close drawer")
 
-        print("[PASS] Android E2E + 18 screenshots complete")
+        print("[PASS] Android Chat-First E2E + 18 screenshots complete")
 
     elif phase == "offline":
-        tap_desc("Now tab", timeout=6.0)
         wait_for("reconnecting", timeout=20.0)
         print("[PASS] Android detected daemon offline -> reconnecting…")
 
     elif phase == "reconnect":
         wait_for("dev-linux", timeout=20.0)
-        tap_desc("Talk tab", timeout=6.0)
-        time.sleep(0.4)
-        ensure_in_meta()
         xml = wait_for("Launched two isolated workers", timeout=15.0)
         count = xml.count("Launched two isolated workers")
         assert count == 1, f"Duplicate or missing chat entries after reconnect: count={count}"

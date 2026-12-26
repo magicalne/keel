@@ -290,7 +290,69 @@ fun SettingsSheet(
       }
 
       Spacer(Modifier.height(22.dp))
-      Text("WORKSPACE & REPOS", style = MaterialTheme.typography.labelSmallEmphasized, color = cs.onSurfaceVariant)
+      Text("PAIRED PCS (LAN)", style = MaterialTheme.typography.labelSmallEmphasized, color = cs.onSurfaceVariant)
+      Spacer(Modifier.height(10.dp))
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (conn in connections) {
+          val active = conn.id == activeId
+          Surface(
+            onClick = { onSelectConnection(conn) },
+            shape = RoundedCornerShape(20.dp),
+            color = if (active) cs.surfaceContainerHigh else cs.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(9.dp)
+                  .clip(CircleShape)
+                  .background(if (active) sem.emerald else cs.outline),
+              )
+              Spacer(Modifier.width(12.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(conn.name, style = MaterialTheme.typography.titleSmallEmphasized, color = cs.onSurface)
+                Text(
+                  text = conn.httpUrl,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = cs.onSurfaceVariant,
+                  fontFamily = FontFamily.Monospace,
+                )
+              }
+              Box(
+                modifier = Modifier
+                  .size(32.dp)
+                  .clip(CircleShape)
+                  .clickable { onUnpairConnection(conn) },
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(KeelIcons.Close, contentDescription = "Unpair", tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
+              }
+            }
+          }
+        }
+      }
+
+      Spacer(Modifier.height(12.dp))
+      FilledTonalButton(
+        onClick = onAddConnection,
+        shape = CircleShape,
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(48.dp),
+      ) {
+        Text("+ Pair another PC", style = MaterialTheme.typography.titleSmallEmphasized)
+      }
+
+      Spacer(Modifier.height(22.dp))
+      var showAllRepos by remember { mutableStateOf(false) }
+      val visibleRepos = remember(repos, showAllRepos) {
+        if (showAllRepos || repos.size <= 3) repos
+        else repos.sortedByDescending { it.active }.take(2)
+      }
+      Text("WORKSPACE & REPOS (${repos.size})", style = MaterialTheme.typography.labelSmallEmphasized, color = cs.onSurfaceVariant)
       if (!workspaceDir.isNullOrBlank()) {
         Spacer(Modifier.height(4.dp))
         Text(
@@ -318,7 +380,7 @@ fun SettingsSheet(
         }
       } else {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          for (repo in repos) {
+          for (repo in visibleRepos) {
             Surface(
               onClick = { onOpenRepo(repo.id) },
               shape = RoundedCornerShape(18.dp),
@@ -368,6 +430,19 @@ fun SettingsSheet(
                   )
                 }
               }
+            }
+          }
+          if (repos.size > 3) {
+            FilledTonalButton(
+              onClick = { showAllRepos = !showAllRepos },
+              shape = CircleShape,
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = if (showAllRepos) "Collapse repos" else "Show all ${repos.size} repos",
+                style = MaterialTheme.typography.labelMedium,
+              )
             }
           }
         }
@@ -444,63 +519,6 @@ fun SettingsSheet(
             }
           }
         }
-      }
-
-      Spacer(Modifier.height(22.dp))
-      Text("PAIRED PCS (LAN)", style = MaterialTheme.typography.labelSmallEmphasized, color = cs.onSurfaceVariant)
-      Spacer(Modifier.height(10.dp))
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (conn in connections) {
-          val active = conn.id == activeId
-          Surface(
-            onClick = { onSelectConnection(conn) },
-            shape = RoundedCornerShape(20.dp),
-            color = if (active) cs.surfaceContainerHigh else cs.surfaceContainer,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Box(
-                modifier = Modifier
-                  .size(9.dp)
-                  .clip(CircleShape)
-                  .background(if (active) sem.emerald else cs.outline),
-              )
-              Spacer(Modifier.width(12.dp))
-              Column(modifier = Modifier.weight(1f)) {
-                Text(conn.name, style = MaterialTheme.typography.titleSmallEmphasized, color = cs.onSurface)
-                Text(
-                  text = conn.httpUrl,
-                  style = MaterialTheme.typography.labelMedium,
-                  color = cs.onSurfaceVariant,
-                  fontFamily = FontFamily.Monospace,
-                )
-              }
-              Box(
-                modifier = Modifier
-                  .size(32.dp)
-                  .clip(CircleShape)
-                  .clickable { onUnpairConnection(conn) },
-                contentAlignment = Alignment.Center,
-              ) {
-                Icon(KeelIcons.Close, contentDescription = "Unpair", tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
-              }
-            }
-          }
-        }
-      }
-
-      Spacer(Modifier.height(16.dp))
-      FilledTonalButton(
-        onClick = onAddConnection,
-        shape = CircleShape,
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(50.dp),
-      ) {
-        Text("+ Pair another PC", style = MaterialTheme.typography.titleSmallEmphasized)
       }
     }
   }

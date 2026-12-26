@@ -2,6 +2,7 @@ package dev.keel.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,13 +10,10 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,17 +22,21 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -51,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -59,26 +62,45 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keel.app.data.KeelUiState
 import dev.keel.app.data.LinkStatus
+import dev.keel.app.protocol.ApprovalRequestDto
 import dev.keel.app.protocol.ChatEntryDto
 import dev.keel.app.protocol.SessionRecordDto
 import dev.keel.app.protocol.TaskRecordDto
+import dev.keel.app.ui.components.KeelChatComposer
+import dev.keel.app.ui.components.KeelMarkdownText
 import dev.keel.app.ui.components.UnreadPill
 import dev.keel.app.ui.components.sessionStatusColor
 import dev.keel.app.ui.theme.KeelIcons
 import dev.keel.app.ui.theme.LocalKeelSemantics
 
+/**
+ * Chat-First home screen for Keel Android ADE.
+ * Same uniform chat experience for Meta, Repo #main bots, and Worktree workers,
+ * with sticky approval banner, compact live mission strip, always-visible composer,
+ * and consistent ☰ drawer trigger everywhere.
+ */
 @Composable
 fun TalkScreen(
   state: KeelUiState,
+  draft: String,
+  onDraftChange: (String) -> Unit,
+  onSendText: () -> Unit,
+  onStartVoice: () -> Unit,
+  onAbort: () -> Unit,
   onOpenMission: (String) -> Unit,
-  onOpenDrawer: () -> Unit = {},
-  onSelectSession: (String) -> Unit = {},
-  onGoMeta: () -> Unit = {},
-  onNavigateBack: () -> Unit = {},
-  onCreateWorktree: (repoId: String, branchName: String) -> Unit = { _, _ -> },
-  onOpenSettings: () -> Unit = {},
-  onOpenModelConfig: () -> Unit = {},
-  onOpenReview: () -> Unit = {},
+  onOpenMissionsHub: () -> Unit,
+  onApprove: (String) -> Unit,
+  onDeny: (String) -> Unit,
+  onOpenDrawer: () -> Unit,
+  onSelectSession: (String) -> Unit,
+  onGoMeta: () -> Unit,
+  onCreateWorktree: (repoId: String, branchName: String) -> Unit,
+  onArchiveSession: (String) -> Unit,
+  onOpenSettings: () -> Unit,
+  onOpenModelConfig: () -> Unit,
+  onOpenDiff: () -> Unit,
+  onCompactSession: () -> Unit,
+  onNewSession: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val cs = MaterialTheme.colorScheme
@@ -86,82 +108,135 @@ fun TalkScreen(
   val listState = rememberLazyListState()
   val activeSess = state.activeSession
   val inMeta = state.activeSessionId == "meta"
-  val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-  val roots = state.tasks.values.filter { it.parentTaskId == null || !state.tasks.containsKey(it.parentTaskId) }
+  val totalUnread = state.totalUnreadChats
+
+  val isBusy = remember(inMeta, state.agentState, activeSess?.status) {
+    val activeSet = setOf("thinking", "working", "dispatching", "starting")
+    if (inMeta) {
+      state.agentState in activeSet || (activeSess?.status in activeSet)
+    } else {
+      activeSess?.status in activeSet
+    }
+  }
+
+  val roots = remember(state.tasks) {
+    state.tasks.values.filter { it.parentTaskId == null || !state.tasks.containsKey(it.parentTaskId) }
+  }
+  val activeMissions = remember(state.tasks) {
+    state.tasks.values
+      .filter { it.parentTaskId == null || !state.tasks.containsKey(it.parentTaskId) }
+      .filter { root ->
+        val group = state.tasks.values.filter { it.rootTaskId == root.rootTaskId }
+        group.any { it.status != "done" && it.status != "failed" && it.status != "cancelled" }
+      }
+      .sortedByDescending { it.updatedAt }
+  }
+  val recentRepoIds = remember(state.sessions) {
+    state.sessions
+      .filter { it.repoId != null && (it.lastMessageAt != null || it.worktreeBranch != null || (it.unreadCount ?: 0) > 0) }
+      .mapNotNull { it.repoId }
+      .toSet()
+  }
 
   var siblingMenuOpen by remember { mutableStateOf(false) }
+  var actionsMenuOpen by remember { mutableStateOf(false) }
   var showNewWtDialog by remember { mutableStateOf(false) }
   var wtBranchDraft by remember { mutableStateOf("") }
 
-  LaunchedEffect(state.chat.size, state.streamingDeltas.size, state.activeSessionId) {
-    val total = state.chat.size + state.streamingDeltas.size
+  LaunchedEffect(state.chat.size, state.streamingDeltas.size, isBusy, state.activeSessionId) {
+    val total = state.chat.size + state.streamingDeltas.size + (if (isBusy) 1 else 0)
     if (total > 0) listState.animateScrollToItem((total - 1).coerceAtLeast(0))
   }
 
   Column(modifier = modifier.fillMaxSize().background(cs.background)) {
-    // Design A Chat-App Header
-    if (inMeta) {
-      val totalUnread = state.totalUnreadChats
-      val wtCount = state.sessions.count { it.worktreeBranch != null }
-      val dotColor = when (state.linkStatus) {
-        LinkStatus.CONNECTED -> sem.emerald
-        LinkStatus.CONNECTING -> sem.amber
-        LinkStatus.ERROR, LinkStatus.DISCONNECTED -> sem.danger
-      }
-      val modelShort = activeSess?.modelId?.ifBlank { state.defaultModel } ?: state.defaultModel
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(62.dp)
-          .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Box {
-          FilledTonalIconButton(
-            onClick = onOpenDrawer,
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-              containerColor = cs.surfaceContainerHigh,
-              contentColor = cs.onSurface,
-            ),
+    // 1. Unified Header — ☰ ALWAYS visible on left!
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(60.dp)
+        .padding(horizontal = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Box {
+        FilledTonalIconButton(
+          onClick = onOpenDrawer,
+          colors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = cs.surfaceContainerHigh,
+            contentColor = cs.onSurface,
+          ),
+          modifier = Modifier
+            .size(40.dp)
+            .semantics { contentDescription = "Open chat and worktree tree" },
+        ) {
+          Icon(KeelIcons.Menu, contentDescription = null, modifier = Modifier.size(19.dp))
+        }
+        if (totalUnread > 0) {
+          Box(
             modifier = Modifier
-              .size(40.dp)
-              .semantics { contentDescription = "Open chat and worktree tree" },
+              .align(Alignment.TopEnd)
+              .offset(x = 3.dp, y = (-3).dp)
+              .clip(CircleShape)
+              .background(cs.primary)
+              .padding(horizontal = 5.dp, vertical = 1.dp),
           ) {
-            Icon(KeelIcons.Menu, contentDescription = null, modifier = Modifier.size(19.dp))
-          }
-          if (totalUnread > 0) {
-            Box(
-              modifier = Modifier
-                .align(Alignment.TopEnd)
-                .offset(x = 3.dp, y = (-3).dp)
-                .clip(CircleShape)
-                .background(cs.primary)
-                .padding(horizontal = 5.dp, vertical = 1.dp),
-            ) {
-              Text(
-                text = totalUnread.coerceAtMost(99).toString(),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = cs.onPrimary,
-              )
-            }
+            Text(
+              text = totalUnread.coerceAtMost(99).toString(),
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = cs.onPrimary,
+            )
           }
         }
-        Spacer(Modifier.width(12.dp))
+      }
+
+      Spacer(Modifier.width(10.dp))
+
+      if (inMeta) {
+        val wtCount = state.sessions.count { !it.worktreeBranch.isNullOrBlank() }
+        val modelShort = activeSess?.modelId?.ifBlank { state.defaultModel } ?: state.defaultModel
+        val subLine = buildString {
+          append(modelShort.ifBlank { "pi-durable" })
+          append(" · ${state.repos.size} repos")
+          if (wtCount > 0) append(" · $wtCount wt")
+        }
+        val dotColor = when (state.linkStatus) {
+          LinkStatus.CONNECTED -> sem.emerald
+          LinkStatus.CONNECTING -> sem.amber
+          LinkStatus.ERROR, LinkStatus.DISCONNECTED -> sem.danger
+        }
+        val connLabel = when (state.linkStatus) {
+          LinkStatus.CONNECTED -> state.machine
+          LinkStatus.CONNECTING -> "reconnecting…"
+          LinkStatus.ERROR, LinkStatus.DISCONNECTED -> "offline"
+        }
+
         Column(
           modifier = Modifier
             .weight(1f)
-            .clickable(onClick = onOpenModelConfig),
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpenModelConfig)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .semantics { contentDescription = "Model and agent controls" },
         ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+              text = "Meta Coordinator",
+              style = MaterialTheme.typography.titleMediumEmphasized,
+              color = cs.onBackground,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+              KeelIcons.ChevronDown,
+              contentDescription = null,
+              tint = cs.onSurfaceVariant,
+              modifier = Modifier.size(14.dp),
+            )
+          }
           Text(
-            text = "Meta Coordinator",
-            style = MaterialTheme.typography.titleMediumEmphasized,
-            color = cs.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Text(
-            text = "${state.repos.size} repos · $wtCount wt · ${modelShort.ifBlank { "pi-durable" }}",
+            text = subLine,
             style = MaterialTheme.typography.labelSmall,
             color = cs.onSurfaceVariant,
             fontFamily = FontFamily.Monospace,
@@ -169,6 +244,8 @@ fun TalkScreen(
             overflow = TextOverflow.Ellipsis,
           )
         }
+
+        Spacer(Modifier.width(6.dp))
         Surface(
           onClick = onOpenSettings,
           shape = CircleShape,
@@ -179,91 +256,52 @@ fun TalkScreen(
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Box(
-              modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(dotColor),
-            )
+            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
             Spacer(Modifier.width(6.dp))
             Text(
-              text = if (state.linkStatus == LinkStatus.CONNECTED) state.machine else "offline",
+              text = connLabel,
               style = MaterialTheme.typography.labelSmall,
               color = if (state.linkStatus == LinkStatus.CONNECTED) cs.onSurfaceVariant else dotColor,
               fontFamily = FontFamily.Monospace,
             )
           }
         }
-      }
-    } else {
-      val repoId = activeSess?.repoId
-      val repoName = activeSess?.repoName ?: state.activeRepo?.name ?: "repo"
-      val isWorktree = !activeSess?.worktreeBranch.isNullOrBlank()
-      val isMainBot = activeSess?.id?.startsWith("bot-") == true
-      val titleText = when {
-        isWorktree -> activeSess?.worktreeBranch ?: activeSess?.title ?: "worktree"
-        isMainBot -> "$repoName · main"
-        else -> activeSess?.title ?: "Session"
-      }
-      val diffPart = activeSess?.diffSummary?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
-      val subLine = "$repoName · ${if (isWorktree) "worktree" else "main"}$diffPart"
-      val dotColor = sessionStatusColor(
-        activeSess?.status ?: "idle",
-        sem.emerald,
-        sem.cyan,
-        sem.amber,
-        sem.danger,
-      )
-
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(62.dp)
-          .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        FilledTonalIconButton(
-          onClick = onNavigateBack,
-          colors = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = cs.surfaceContainerHigh,
-            contentColor = cs.onSurface,
-          ),
-          modifier = Modifier
-            .size(38.dp)
-            .semantics { contentDescription = "Back" },
-        ) {
-          Icon(KeelIcons.Back, contentDescription = null, modifier = Modifier.size(18.dp))
+      } else {
+        val repoId = activeSess?.repoId
+        val repoName = activeSess?.repoName ?: state.activeRepo?.name ?: "repo"
+        val isWorktree = !activeSess?.worktreeBranch.isNullOrBlank()
+        val hasWorktreePath = !activeSess?.worktreePath.isNullOrBlank()
+        val titleText = if (isWorktree) activeSess?.worktreeBranch ?: activeSess?.title ?: "worktree" else repoName
+        val diffPart = activeSess?.diffSummary?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+        val subLine = if (isWorktree) {
+          "$repoName · worktree$diffPart"
+        } else {
+          "# main · ${activeSess?.agentKind ?: state.defaultAgent}$diffPart"
         }
-        Spacer(Modifier.width(10.dp))
+        val dotColor = sessionStatusColor(
+          activeSess?.status ?: "idle",
+          sem.emerald,
+          sem.cyan,
+          sem.amber,
+          sem.danger,
+        )
+
         Box(modifier = Modifier.weight(1f)) {
           Column(
             modifier = Modifier
               .fillMaxWidth()
+              .clip(RoundedCornerShape(10.dp))
               .clickable(enabled = repoId != null) { siblingMenuOpen = true }
+              .padding(horizontal = 4.dp, vertical = 2.dp)
               .semantics { contentDescription = "Switch worktree or branch" },
           ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-              Box(
-                modifier = Modifier
-                  .size(7.dp)
-                  .clip(CircleShape)
-                  .background(dotColor),
-              )
+              Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
               Spacer(Modifier.width(6.dp))
               Text(
                 text = titleText,
                 style = MaterialTheme.typography.titleSmallEmphasized,
                 color = cs.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Text(
-                text = subLine,
-                style = MaterialTheme.typography.labelSmall,
-                color = cs.onSurfaceVariant,
-                fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -273,10 +311,18 @@ fun TalkScreen(
                   KeelIcons.ChevronDown,
                   contentDescription = null,
                   tint = cs.onSurfaceVariant,
-                  modifier = Modifier.size(13.dp),
+                  modifier = Modifier.size(14.dp),
                 )
               }
             }
+            Text(
+              text = subLine,
+              style = MaterialTheme.typography.labelSmall,
+              color = cs.onSurfaceVariant,
+              fontFamily = FontFamily.Monospace,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
 
           if (repoId != null) {
@@ -327,19 +373,7 @@ fun TalkScreen(
             }
           }
         }
-        Spacer(Modifier.width(6.dp))
-        Surface(
-          onClick = onOpenReview,
-          shape = CircleShape,
-          color = cs.surfaceContainerHigh,
-        ) {
-          Text(
-            text = "Diff",
-            style = MaterialTheme.typography.labelSmall,
-            color = cs.primary,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-          )
-        }
+
         Spacer(Modifier.width(6.dp))
         Surface(
           onClick = onGoMeta,
@@ -355,27 +389,134 @@ fun TalkScreen(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
           )
         }
+        Spacer(Modifier.width(6.dp))
+        Box {
+          FilledTonalIconButton(
+            onClick = { actionsMenuOpen = true },
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+              containerColor = cs.surfaceContainerHigh,
+              contentColor = cs.onSurface,
+            ),
+            modifier = Modifier
+              .size(36.dp)
+              .semantics { contentDescription = "Session actions" },
+          ) {
+            Icon(KeelIcons.MoreVert, contentDescription = null, modifier = Modifier.size(18.dp))
+          }
+          DropdownMenu(
+            expanded = actionsMenuOpen,
+            onDismissRequest = { actionsMenuOpen = false },
+          ) {
+            DropdownMenuItem(
+              text = {
+                val badge = activeSess?.diffSummary?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                Text("Diff & Ship$badge")
+              },
+              onClick = {
+                actionsMenuOpen = false
+                onOpenDiff()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Model & Effort") },
+              onClick = {
+                actionsMenuOpen = false
+                onOpenModelConfig()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Connection & Settings") },
+              onClick = {
+                actionsMenuOpen = false
+                onOpenSettings()
+              },
+            )
+            if (hasWorktreePath) {
+              HorizontalDivider()
+              DropdownMenuItem(
+                text = { Text("Archive worktree", color = sem.danger) },
+                onClick = {
+                  actionsMenuOpen = false
+                  onArchiveSession(activeSess.id)
+                },
+              )
+            }
+          }
+        }
       }
     }
 
-    // Subtle passive context-sync banner when returning to Meta from a direct repo/worktree chat
+    // 2. Sticky Approval Banner (visible in EVERY chat whenever decisions wait)
+    val topApproval = state.pendingApprovals.firstOrNull()
+    if (topApproval != null) {
+      StickyApprovalBanner(
+        approval = topApproval,
+        totalPending = state.pendingApprovals.size,
+        onApprove = { onApprove(topApproval.id) },
+        onDeny = { onDeny(topApproval.id) },
+        onInspect = {
+          val rootId = topApproval.taskId?.let { state.tasks[it]?.rootTaskId }
+            ?: activeMissions.firstOrNull()?.rootTaskId
+          if (rootId != null) onOpenMission(rootId) else onOpenMissionsHub()
+        },
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+      )
+    }
+
+    // 3. Compact Live Mission Strip (only when active missions exist)
+    if (activeMissions.isNotEmpty()) {
+      val topMission = activeMissions.first()
+      val workerCount = state.tasks.values.count { it.rootTaskId == topMission.rootTaskId && it.id != topMission.id }
+      val workerLabel = when {
+        workerCount == 1 -> "1 worker"
+        workerCount > 1 -> "$workerCount workers"
+        else -> topMission.status.replace('_', ' ')
+      }
+      Surface(
+        onClick = { onOpenMission(topMission.rootTaskId) },
+        shape = CircleShape,
+        color = cs.primaryContainer.copy(alpha = 0.55f),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 3.dp)
+          .semantics { contentDescription = "Active missions" },
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          LoadingIndicator(modifier = Modifier.size(16.dp), color = cs.primary)
+          Spacer(Modifier.width(8.dp))
+          Text(
+            text = "$workerLabel · ${topMission.title}",
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onPrimaryContainer,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          Icon(
+            KeelIcons.ChevronRight,
+            contentDescription = null,
+            tint = cs.onPrimaryContainer,
+            modifier = Modifier.size(15.dp),
+          )
+        }
+      }
+    }
+
+    // 4. Passive emerald return-sync pill when returning to Meta
     if (inMeta && !state.lastReturnedNote.isNullOrBlank()) {
       Surface(
         shape = CircleShape,
         color = sem.emeraldContainer,
-        modifier = Modifier
-          .padding(horizontal = 16.dp, vertical = 4.dp),
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
       ) {
         Row(
           modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Box(
-            modifier = Modifier
-              .size(6.dp)
-              .clip(CircleShape)
-              .background(sem.emerald),
-          )
+          Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(sem.emerald))
           Spacer(Modifier.width(7.dp))
           Text(
             text = state.lastReturnedNote,
@@ -388,43 +529,76 @@ fun TalkScreen(
       }
     }
 
+    // 5. Uniform Chat Stream
     LazyColumn(
       state = listState,
       modifier = Modifier.weight(1f).fillMaxWidth(),
-      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 128.dp + navBottom),
-      verticalArrangement = Arrangement.spacedBy(18.dp),
+      contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      if (state.chat.isEmpty() && state.streamingDeltas.isEmpty()) {
+      if (state.chat.isEmpty() && state.streamingDeltas.isEmpty() && !isBusy) {
         item(key = "talk-empty") {
           Column(
-            modifier = Modifier.fillMaxWidth().padding(top = 72.dp, start = 20.dp, end = 20.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 56.dp, start = 16.dp, end = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
           ) {
             Box(
               modifier = Modifier
-                .size(64.dp)
+                .size(60.dp)
                 .clip(MaterialShapes.Clover4Leaf.toShape())
                 .background(cs.surfaceContainerHigh),
               contentAlignment = Alignment.Center,
             ) {
-              Icon(KeelIcons.Talk, contentDescription = null, tint = cs.primary, modifier = Modifier.size(26.dp))
+              Icon(KeelIcons.Talk, contentDescription = null, tint = cs.primary, modifier = Modifier.size(25.dp))
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
             Text(
-              text = if (inMeta) "Clean command thread" else "Direct project agent chat",
+              text = if (inMeta) "Ready on ${state.machine}" else "Direct chat · ${activeSess?.repoName ?: activeSess?.title ?: "agent"}",
               style = MaterialTheme.typography.titleLargeEmphasized,
               color = cs.onBackground,
             )
             Spacer(Modifier.height(6.dp))
             Text(
               text = if (inMeta) {
-                "Tap ☰ to jump into any repo or worktree, or mention @repo directly."
+                "Ask Meta anything, mention @repo, or tap ☰ to jump into any project or worktree."
               } else {
-                "Tap ◆ Meta or press Back anytime to return to Meta Coordinator."
+                "Message this agent directly, or use ⋮ for Diff & Ship and Model controls."
               },
               style = MaterialTheme.typography.bodyMedium,
               color = cs.onSurfaceVariant,
             )
+            if (inMeta && state.repos.isNotEmpty()) {
+              Spacer(Modifier.height(18.dp))
+              val quickRepos = remember(state.repos) {
+                state.repos.sortedWith(
+                  compareByDescending<dev.keel.app.protocol.RepoRecordDto> { it.active }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
+                ).take(3)
+              }
+              Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                for (r in quickRepos) {
+                  Surface(
+                    onClick = {
+                      val bot = state.repoBotSession(r.id)
+                      onSelectSession(bot?.id ?: "bot-${r.id}")
+                    },
+                    shape = CircleShape,
+                    color = cs.surfaceContainerHigh,
+                  ) {
+                    Text(
+                      text = "@${r.name}",
+                      style = MaterialTheme.typography.labelMedium,
+                      color = cs.primary,
+                      fontFamily = FontFamily.Monospace,
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -465,7 +639,76 @@ fun TalkScreen(
       items(state.streamingDeltas.entries.toList(), key = { "s-${it.key}" }) { (_, text) ->
         if (text.isNotBlank()) MetaReply(text = text, streaming = true)
       }
+
+      if (isBusy && state.streamingDeltas.isEmpty()) {
+        item(key = "thinking-status") {
+          val agentLabel = if (inMeta) "meta" else (activeSess?.agentKind ?: "agent")
+          val statusLabel = activeSess?.statusText?.takeIf { it.isNotBlank() }
+            ?: state.statusText.takeIf { it.isNotBlank() }
+            ?: "thinking…"
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = cs.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              LoadingIndicator(modifier = Modifier.size(18.dp), color = sem.cyan)
+              Spacer(Modifier.width(10.dp))
+              Text(
+                text = "$agentLabel · $statusLabel",
+                style = MaterialTheme.typography.labelMedium,
+                color = sem.cyan,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              Spacer(Modifier.width(8.dp))
+              Surface(
+                onClick = onAbort,
+                shape = CircleShape,
+                color = sem.dangerContainer,
+                modifier = Modifier.semantics { contentDescription = "Stop thinking" },
+              ) {
+                Text(
+                  text = "Stop",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = sem.danger,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+              }
+            }
+          }
+        }
+      }
     }
+
+    // 6. Always-visible Chat Composer (no bottom tab bar!)
+    val composerPlaceholder = when {
+      inMeta -> "Message Meta… (@ for repo)"
+      !activeSess?.worktreeBranch.isNullOrBlank() -> "Message ${activeSess!!.worktreeBranch}…"
+      else -> "Message ${activeSess?.repoName ?: "agent"}…"
+    }
+    KeelChatComposer(
+      draft = draft,
+      placeholder = composerPlaceholder,
+      isBusy = isBusy,
+      repos = state.repos,
+      recentRepoIds = recentRepoIds,
+      canDiff = !inMeta || state.activeRepo != null,
+      onDraftChange = onDraftChange,
+      onSendText = onSendText,
+      onStartVoice = onStartVoice,
+      onAbort = onAbort,
+      onOpenModelConfig = onOpenModelConfig,
+      onOpenDiff = onOpenDiff,
+      onOpenMissions = onOpenMissionsHub,
+      onCompactSession = onCompactSession,
+      onNewSession = onNewSession,
+    )
   }
 
   val targetRepoId = activeSess?.repoId
@@ -501,6 +744,99 @@ fun TalkScreen(
         }
       },
     )
+  }
+}
+
+@Composable
+private fun StickyApprovalBanner(
+  approval: ApprovalRequestDto,
+  totalPending: Int,
+  onApprove: () -> Unit,
+  onDeny: () -> Unit,
+  onInspect: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val sem = LocalKeelSemantics.current
+  val cs = MaterialTheme.colorScheme
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = sem.amberContainer,
+    modifier = modifier.fillMaxWidth(),
+  ) {
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(KeelIcons.Shield, contentDescription = null, tint = sem.amber, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(
+          text = if (totalPending > 1) "${approval.toolName} ($totalPending) · ${approval.actionSummary}" else "${approval.toolName} · ${approval.actionSummary}",
+          style = MaterialTheme.typography.labelMediumEmphasized,
+          color = sem.onAmberContainer,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+      }
+      if (approval.payloadPreview.isNotBlank()) {
+        Spacer(Modifier.height(3.dp))
+        Text(
+          text = approval.payloadPreview,
+          style = MaterialTheme.typography.labelSmall,
+          color = sem.onAmberContainer.copy(alpha = 0.8f),
+          fontFamily = FontFamily.Monospace,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Spacer(Modifier.height(7.dp))
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        val btnPad = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+        Button(
+          onClick = onApprove,
+          shape = CircleShape,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = sem.amber,
+            contentColor = Color(0xFF1C1003),
+          ),
+          contentPadding = btnPad,
+          modifier = Modifier
+            .height(30.dp)
+            .weight(1f)
+            .semantics { contentDescription = "Approve decision" },
+        ) {
+          Text("Approve", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+        }
+        FilledTonalButton(
+          onClick = onDeny,
+          shape = CircleShape,
+          colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = sem.dangerContainer,
+            contentColor = sem.danger,
+          ),
+          contentPadding = btnPad,
+          modifier = Modifier
+            .height(30.dp)
+            .weight(0.85f)
+            .semantics { contentDescription = "Deny decision" },
+        ) {
+          Text("Deny", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+        }
+        FilledTonalButton(
+          onClick = onInspect,
+          shape = CircleShape,
+          colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = cs.surfaceContainerHighest,
+            contentColor = cs.onSurface,
+          ),
+          contentPadding = btnPad,
+          modifier = Modifier
+            .height(30.dp)
+            .weight(0.9f)
+            .semantics { contentDescription = "Inspect decision" },
+        ) {
+          Text("Inspect", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+        }
+      }
+    }
   }
 }
 
@@ -545,12 +881,12 @@ private fun UserUtterance(entry: ChatEntryDto) {
   val cs = MaterialTheme.colorScheme
   Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
     Surface(
-      shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 24.dp, bottomEnd = 6.dp),
+      shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp),
       color = cs.primaryContainer,
       modifier = Modifier.widthIn(max = 296.dp),
     ) {
       Row(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         if (entry.source == "voice") {
@@ -571,7 +907,7 @@ private fun MetaReply(text: String, streaming: Boolean) {
       modifier = Modifier
         .fillMaxWidth()
         .height(IntrinsicSize.Min)
-        .padding(end = 18.dp),
+        .padding(end = 14.dp),
       verticalAlignment = Alignment.Top,
     ) {
       Box(
@@ -582,10 +918,10 @@ private fun MetaReply(text: String, streaming: Boolean) {
           .background(cs.primary),
       )
       Spacer(Modifier.width(12.dp))
-      Text(
+      KeelMarkdownText(
         text = text,
-        style = MaterialTheme.typography.bodyLarge,
-        color = cs.onBackground,
+        textColor = cs.onBackground,
+        modifier = Modifier.weight(1f),
       )
     }
     if (streaming) {
