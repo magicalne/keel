@@ -83,6 +83,18 @@ class MainActivity : ComponentActivity() {
   }
 }
 
+private fun mergeDictatedDraft(existing: String, transcript: String): String {
+  val addition = transcript.trim()
+  if (addition.isEmpty()) return existing
+  return if (existing.isBlank()) {
+    addition
+  } else if (existing.last().isWhitespace()) {
+    existing + addition
+  } else {
+    "$existing $addition"
+  }
+}
+
 private enum class AppRoute {
   HOME,
   MISSIONS,
@@ -111,7 +123,10 @@ private fun KeelAppRoot(store: ConnectionsStore) {
   val state by client.state.collectAsState()
   val voiceController = app.voiceController
   val voiceState by voiceController.ui.collectAsState()
+  val dictationController = app.dictationController
+  val dictationState by dictationController.ui.collectAsState()
   var voiceStageOpen by remember { mutableStateOf(voiceController.ui.value.active) }
+  var pendingMicAction by remember { mutableStateOf<String?>(null) }
   var pairError by remember { mutableStateOf<String?>(null) }
   var draft by remember { mutableStateOf("") }
   var chatBackStack by remember { mutableStateOf(listOf("meta")) }
@@ -222,6 +237,10 @@ private fun KeelAppRoot(store: ConnectionsStore) {
 
   val startVoiceSession: () -> Unit = {
     if (activeConn != null) {
+      dictationController.cancel()
+      if (state.activeSessionId != "meta") {
+        openChatSession("meta", true)
+      }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val hasNotif = ContextCompat.checkSelfPermission(
           context,
@@ -239,7 +258,15 @@ private fun KeelAppRoot(store: ConnectionsStore) {
   val micPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
-    if (granted) startVoiceSession()
+    val pending = pendingMicAction
+    pendingMicAction = null
+    if (granted) {
+      if (pending == "dictate") {
+        scope.launch { snackbarHostState.showSnackbar("Mic ready — hold to dictate") }
+      } else {
+        startVoiceSession()
+      }
+    }
   }
 
   val triggerVoice: () -> Unit = {
@@ -248,7 +275,45 @@ private fun KeelAppRoot(store: ConnectionsStore) {
         context,
         Manifest.permission.RECORD_AUDIO,
       ) == PackageManager.PERMISSION_GRANTED
-      if (hasMic) startVoiceSession() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+      if (hasMic) {
+        startVoiceSession()
+      } else {
+        pendingMicAction = "live"
+        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+      }
+    }
+  }
+
+  val startDictation: () -> Unit = {
+    val conn = activeConn
+    if (conn != null) {
+      val hasMic = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO,
+      ) == PackageManager.PERMISSION_GRANTED
+      if (!hasMic) {
+        pendingMicAction = "dictate"
+        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+      } else {
+        dictationController.start(
+          connection = conn,
+          onBeforeStart = {
+            if (voiceController.ui.value.active) {
+              voiceController.stop()
+              voiceStageOpen = false
+            }
+          },
+          onTranscript = { text ->
+            draft = mergeDictatedDraft(draft, text)
+          },
+          onShortTap = {
+            scope.launch { snackbarHostState.showSnackbar("Hold to dictate") }
+          },
+          onError = { err ->
+            scope.launch { snackbarHostState.showSnackbar(err) }
+          },
+        )
+      }
     }
   }
 
@@ -483,6 +548,11 @@ private fun KeelAppRoot(store: ConnectionsStore) {
                 onSendText = submitComposer,
                 onStartVoice = triggerVoice,
                 onAbort = { client.send(ClientCommandDto.Abort(sessionId = state.activeSessionId)) },
+                dictation = dictationState,
+                onDictationStart = startDictation,
+                onDictationCancelChange = { dictationController.setCancelling(it) },
+                onDictationEnd = { dictationController.finish() },
+                onDictationCancel = { dictationController.cancel() },
                 onOpenMission = { rootId -> openMission(rootId, null, AppRoute.HOME) },
                 onOpenMissionsHub = { route = AppRoute.MISSIONS },
                 onApprove = { id ->
@@ -547,25 +617,16 @@ private fun KeelAppRoot(store: ConnectionsStore) {
           ttsMuted = state.ttsMuted,
           lastAssistantReply = state.chat.lastOrNull { it.role == "assistant" }?.text,
           pendingApprovalSummary = topApr?.actionSummary,
-          repos = state.repos,
-          voiceTarget = state.voiceTarget,
-          onSelectVoiceTarget = { target ->
-            client.send(ClientCommandDto.VoiceTargetSet(target = target))
-          },
           onApproveQuick = {
             if (topApr != null) {
               client.send(ClientCommandDto.ApprovalDecide(approvalId = topApr.id, decision = "approved"))
             }
           },
-          onToggleMode = { nextMode ->
-            if (activeConn != null) voiceController.setMode(activeConn, nextMode)
-          },
           onToggleMute = {
             client.send(ClientCommandDto.VoiceConfig(muted = !state.ttsMuted))
           },
-          onPttStart = { voiceController.pttStart() },
-          onPttEnd = { voiceController.pttEnd() },
           onInterrupt = { voiceController.interrupt() },
+          onCommit = { voiceController.commitUtterance() },
           onReconnect = {
             client.reconnectNowIfNeeded()
             voiceController.reconnectNowIfNeeded()

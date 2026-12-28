@@ -92,7 +92,8 @@ Binary frames carry raw **16 kHz mono PCM16** (~100 ms chunks client → server,
 ### Client → Server (`VoiceClientFrame`)
 - `hello { token, client, mode: "vad" | "ptt" }`
 - `ptt_start` / `ptt_end`
-- `interrupt` (manual barge-in)
+- `interrupt { playedMs? }` (manual barge-in with optional client speaker playback position)
+- `commit` (immediately finalize and send buffered hands-free speech)
 - `playback_done` (client speaker drained — releases post-synthesis tail-playback barge-in gate)
 
 ### Server → Client (`VoiceServerFrame`)
@@ -103,11 +104,15 @@ Binary frames carry raw **16 kHz mono PCM16** (~100 ms chunks client → server,
 - `stt_partial { committed, tentative }`
 - `stt_final { id, text }`
 - `tts_start { id, rate }`
-- `tts_end { id, interrupted }`
+- `tts_pause { id }` (temporary pause while verifying potential barge-in vs. backchannel/noise)
+- `tts_resume { id }` (resumes playback after a false interruption / backchannel)
+- `tts_end { id, interrupted, spokenText? }` (`spokenText` carries the estimated prefix heard before barge-in)
 - `voice_error { message }`
 
-### Hands-Free Speech Barge-In
-While TTS is synthesizing or playing on Android (until `playback_done` or a clamped fallback timer expires), the voice sidecar runs multi-window Silero VAD onset detection (`bargeInThreshold`, `bargeInMinRms`, `bargeInConsecutiveWindows`) with pre-roll preservation. Confirmed speech interrupts TTS immediately, emits `tts_end { id, interrupted: true }`, triggers daemon `sessionManager.abort()`, and forwards the captured utterance to STT without losing the opening syllable.
+### Hands-Free Turn-Taking & Speech Barge-In
+While listening in `vad` mode, the voice sidecar keeps a rolling 384 ms pre-roll ring buffer, runs non-blocking segment STT during brief pauses (`stt_partial`), and compacts multi-pause thoughts into a single `stt_final` using fused prosodic end-of-turn scoring (**Pipecat Smart Turn v3.2** `smart-turn-v3.2-cpu.onnx` inside the isolated VAD worker) plus linguistic completeness heuristics. Clients may send `commit` at any time to flush buffered speech immediately.
+
+While TTS is synthesizing or playing on Android (until `playback_done` or a clamped fallback timer expires), the voice sidecar uses sliding-window Silero VAD onset detection (`bargeInThreshold`, `bargeInMinRms`, `bargeInConsecutiveWindows`, `bargeInWindowSpan`) with pre-roll preservation. Brief onsets pause playback (`tts_pause`) and resume seamlessly (`tts_resume`) if STT hears only noise or a backchannel (`"uh-huh"`, `"yeah"`). Sustained speech (`bargeInConfirmWindows`) or real commands emit `tts_end { id, interrupted: true, spokenText }` immediately without killing running daemon tools, and the daemon injects `[Voice Barge-In Context: ...]` into the user's next turn.
 
 ## 4. Spoken Prose Rule (LOD 0)
 `voice-sidecar` strips fenced code blocks, raw diffs, URLs, and JSON blobs before TTS synthesis, speaking a concise prose summary instead ("Code diff is on your screen — 2 files updated"). The full output stays visible on the Talk and Mission Workspace screens.

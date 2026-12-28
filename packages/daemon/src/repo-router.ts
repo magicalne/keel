@@ -360,6 +360,9 @@ export type VoiceRepoClassifier = (input: {
     branch?: string;
   }>;
   activeRepoId?: string;
+  recentTurns?: Array<{ role: "user" | "assistant"; text: string }>;
+  interruptedAssistantText?: string;
+  signal?: AbortSignal;
 }) => Promise<VoiceClassifierDecision | null>;
 
 export type VoiceRouteResult =
@@ -633,6 +636,9 @@ export async function routeVoiceTranscript(input: {
   repos: readonly RepoRecord[];
   stickyTarget: string;
   activeRepoId?: string;
+  recentTurns?: Array<{ role: "user" | "assistant"; text: string }>;
+  interruptedAssistantText?: string;
+  signal?: AbortSignal;
   llmClassify?: VoiceRepoClassifier;
 }): Promise<VoiceRouteResult> {
   const trimmed = input.transcript.trim();
@@ -716,6 +722,11 @@ export async function routeVoiceTranscript(input: {
           ...(r.branch ? { branch: r.branch } : {}),
         })),
         activeRepoId: input.activeRepoId,
+        ...(input.recentTurns?.length ? { recentTurns: input.recentTurns } : {}),
+        ...(input.interruptedAssistantText
+          ? { interruptedAssistantText: input.interruptedAssistantText }
+          : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
       });
     } catch {
       decision = null;
@@ -756,10 +767,10 @@ export async function routeVoiceTranscript(input: {
   }
 
   if (
-    decision.action === "clarify" ||
+    (decision.action === "clarify" && validRepos.length >= 1) ||
     (decision.action === "direct_repo" && validRepos.length >= 1 && conf >= 0.45 && conf < 0.8)
   ) {
-    const fallbackCands = validRepos.length > 0 ? validRepos.slice(0, 3) : slotted.slice(0, 3);
+    const fallbackCands = validRepos.slice(0, 3);
     return {
       kind: "clarify",
       candidates: fallbackCands,

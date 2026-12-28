@@ -521,7 +521,11 @@ sealed interface VoiceClientFrameDto {
 
   @Serializable
   @SerialName("interrupt")
-  data object Interrupt : VoiceClientFrameDto
+  data class Interrupt(val playedMs: Long? = null) : VoiceClientFrameDto
+
+  @Serializable
+  @SerialName("commit")
+  data object Commit : VoiceClientFrameDto
 
   @Serializable
   @SerialName("playback_done")
@@ -563,8 +567,20 @@ sealed interface VoiceServerFrameDto {
   data class TtsStart(val id: String, val rate: Int) : VoiceServerFrameDto
 
   @Serializable
+  @SerialName("tts_pause")
+  data class TtsPause(val id: String) : VoiceServerFrameDto
+
+  @Serializable
+  @SerialName("tts_resume")
+  data class TtsResume(val id: String) : VoiceServerFrameDto
+
+  @Serializable
   @SerialName("tts_end")
-  data class TtsEnd(val id: String, val interrupted: Boolean) : VoiceServerFrameDto
+  data class TtsEnd(
+    val id: String,
+    val interrupted: Boolean,
+    val spokenText: String? = null,
+  ) : VoiceServerFrameDto
 
   @Serializable
   @SerialName("voice_error")

@@ -10,14 +10,12 @@
 import { randomUUID } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type KeelInstance, type WorkspaceRef, persistAndProjectChat } from "@keel/core";
+import type { KeelInstance, WorkspaceRef } from "@keel/core";
 import {
   type AgentRuntimeInfo,
-  type ChatEntry,
   type ExecutionMode,
   type ModelInfo,
   type PairInfo,
-  type RepoRecord,
   type ServerProjectionEvent,
   type StateSnapshot,
   type ThinkingEffort,
@@ -35,11 +33,8 @@ import {
 } from "./config.ts";
 import { getStructuredDiff, shipChanges } from "./git-ops.ts";
 import {
-  type VoiceRepoClassifier,
   formatResolvedTargetsContext,
   parseTextRepoMentions,
-  resolveClarificationReply,
-  routeVoiceTranscript,
   sortReposForVoiceSlots,
 } from "./repo-router.ts";
 import type { SessionManager } from "./session-manager.ts";
@@ -60,7 +55,6 @@ export interface KeelDaemonOptions {
   hostConfig?: KeelHostConfig;
   modelCatalog?: { agents: AgentRuntimeInfo[]; models: ModelInfo[] };
   voice?: VoiceUpstreamConfig;
-  voiceRepoClassifier?: VoiceRepoClassifier;
   onVoiceConfig?: (cfg: { ttsProvider?: string; muted?: boolean }) => void;
   writePairJson?: boolean;
   dataDir?: string;
@@ -131,9 +125,17 @@ export class KeelDaemon {
   private boundHost = "127.0.0.1";
   private boundPort = 0;
   private voiceTarget = "meta";
-  private pendingVoiceClarification?: {
-    originalTranscript: string;
-    candidates: RepoRecord[];
+  private activeSpokenTts?: {
+    id: string;
+    fullText: string;
+    sessionId: string;
+    startedAt: number;
+  };
+  private pendingInterruptionContext?: {
+    id: string;
+    sessionId: string;
+    fullText: string;
+    spokenText?: string;
     ts: number;
   };
 
@@ -262,14 +264,49 @@ export class KeelDaemon {
     this.broadcast({ type: "state_snapshot", snapshot: this.buildSnapshot() });
   }
 
-  private speakDirect(text: string, id = `ack-${randomUUID().slice(0, 8)}`): void {
+  private speakDirect(
+    text: string,
+    id = `ack-${randomUUID().slice(0, 8)}`,
+    sessionId?: string,
+  ): void {
     if (!text.trim() || this.opts.hostConfig?.ttsMuted || this.voiceUpstreams.size === 0) return;
+    this.activeSpokenTts = {
+      id,
+      fullText: text,
+      sessionId: sessionId ?? this.opts.sessionManager?.getActiveId() ?? "meta",
+      startedAt: Date.now(),
+    };
     const speakPayload = JSON.stringify({ type: "__speak__", id, text });
     for (const upstream of this.voiceUpstreams) {
       if (upstream.readyState === WebSocket.OPEN) {
         upstream.send(speakPayload);
       }
     }
+  }
+
+  private peekVoiceInterruptionContext(): { contextBlock?: string; interruptedText?: string } {
+    const pending = this.pendingInterruptionContext;
+    if (!pending) return {};
+    if (Date.now() - pending.ts > 45_000) {
+      this.pendingInterruptionContext = undefined;
+      return {};
+    }
+    const compact = (s: string, max: number) => {
+      const flat = s.replace(/\s+/g, " ").trim();
+      return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+    };
+    const full = compact(pending.fullText, 240);
+    const heard = pending.spokenText ? compact(pending.spokenText, 200) : "";
+    const contextBlock = heard
+      ? `[Voice Barge-In Context: The user interrupted your spoken reply after hearing "${heard}". Full reply was: "${full}". Treat the user's message below as a continuation or correction in context — do not repeat what they interrupted.]`
+      : `[Voice Barge-In Context: The user interrupted your spoken reply ("${full}"). Treat the user's message below as a continuation or correction in context — do not repeat what they interrupted.]`;
+    return { contextBlock, interruptedText: heard || full };
+  }
+
+  private consumeVoiceInterruptionContext(): { contextBlock?: string; interruptedText?: string } {
+    const res = this.peekVoiceInterruptionContext();
+    this.pendingInterruptionContext = undefined;
+    return res;
   }
 
   broadcast(event: ServerProjectionEvent): void {
@@ -280,13 +317,15 @@ export class KeelDaemon {
       }
     }
     if (event.type === "chat_final" && event.entry.role === "assistant") {
-      if (event.entry.sessionId === "meta") {
-        this.opts.sessionManager?.recordSessionActivity("meta", {
-          preview: event.entry.text,
-          unreadDelta: 1,
-        });
+      if (!event.entry.sessionId || event.entry.sessionId === "meta") {
+        if (event.entry.sessionId === "meta") {
+          this.opts.sessionManager?.recordSessionActivity("meta", {
+            preview: event.entry.text,
+            unreadDelta: 1,
+          });
+        }
+        this.speakDirect(event.entry.text, event.entry.id, event.entry.sessionId);
       }
-      this.speakDirect(event.entry.text, event.entry.id);
     }
   }
 
@@ -470,13 +509,22 @@ export class KeelDaemon {
         } else if (this.opts.sessionManager && this.opts.repoRegistry) {
           await this.dispatchRoutedChat(cmd.text, cmd.source, cmd.sessionId);
         } else if (this.opts.sessionManager) {
+          const intCtx =
+            cmd.source === "voice"
+              ? this.consumeVoiceInterruptionContext().contextBlock
+              : undefined;
           await this.opts.sessionManager.sendMessage(
             cmd.sessionId ?? this.opts.sessionManager.getActiveId(),
             cmd.text,
             cmd.source,
+            intCtx ? { extraContext: intCtx } : undefined,
           );
         } else {
-          await this.opts.keel.submitUserMessage(cmd.text, cmd.source);
+          const intCtx =
+            cmd.source === "voice"
+              ? this.consumeVoiceInterruptionContext().contextBlock
+              : undefined;
+          await this.opts.keel.submitUserMessage(cmd.text, cmd.source, intCtx);
         }
         break;
       case "abort":
@@ -883,7 +931,6 @@ export class KeelDaemon {
         break;
       }
       case "voice_target_set": {
-        this.pendingVoiceClarification = undefined;
         const target = cmd.target.trim();
         if (target.toLowerCase() === "meta") {
           this.voiceTarget = "meta";
@@ -936,30 +983,6 @@ export class KeelDaemon {
     const sessionManager = this.opts.sessionManager!;
     const repoRegistry = this.opts.repoRegistry!;
     const repos = repoRegistry.list();
-    const voicePrefix = (repo: RepoRecord) =>
-      `[Voice reply: start your first sentence with "In ${repo.name}," in crisp plain prose.]`;
-    const postMetaChat = (
-      role: "user" | "assistant",
-      body: string,
-      msgSource: "text" | "voice",
-    ) => {
-      const entry: ChatEntry = {
-        id: `${role === "user" ? "u" : "a"}-${randomUUID().slice(0, 8)}`,
-        sessionId: "meta",
-        role,
-        text: body,
-        source: msgSource,
-        ts: Date.now(),
-        ...(role === "assistant" ? { agentId: "meta", agentColor: "#E8965A" } : {}),
-        status: "final",
-      };
-      persistAndProjectChat(
-        this.opts.keel.store,
-        this.opts.keel.projections,
-        this.opts.keel.profileId,
-        entry,
-      );
-    };
 
     if (source === "text") {
       const parsed = parseTextRepoMentions(text, repos);
@@ -999,130 +1022,23 @@ export class KeelDaemon {
       return;
     }
 
-    // Voice routing path (Option A): clarification follow-up -> slot switch -> sticky -> closed-set resolver + safety gate.
-    const pending = this.pendingVoiceClarification;
-    if (pending && Date.now() - pending.ts < 60_000) {
-      const resolved = resolveClarificationReply(text, pending.candidates, repos);
-      if (resolved === "cancel") {
-        this.pendingVoiceClarification = undefined;
-        sessionManager.select("meta");
-        this.broadcastSnapshot();
-        postMetaChat("user", text, "voice");
-        postMetaChat("assistant", "Okay, cancelled.", "text");
-        return;
-      }
-      if (resolved) {
-        const orig = pending.originalTranscript;
-        this.pendingVoiceClarification = undefined;
-        const bot = sessionManager.getOrCreateRepoBot(resolved);
-        sessionManager.select(bot.id);
-        this.broadcastSnapshot();
-        await sessionManager.sendMessage(bot.id, orig, "voice", {
-          promptPrefix: voicePrefix(resolved),
-        });
-        return;
-      }
-      this.pendingVoiceClarification = undefined;
-    } else if (pending) {
-      this.pendingVoiceClarification = undefined;
-    }
+    // Live Voice always routes directly to Meta (0ms routing hop, no LLM classifier).
+    const intCtx = this.consumeVoiceInterruptionContext().contextBlock;
+    const slotted = sortReposForVoiceSlots(repos);
+    const manifestLine = slotted
+      .map((r, i) => `${i + 1}:${r.name}${r.aliases?.length ? ` (${r.aliases.join("/")})` : ""}`)
+      .join(", ");
+    const extraParts = [
+      intCtx,
+      manifestLine ? `[Registered Repos: ${manifestLine}]` : undefined,
+    ].filter((p): p is string => Boolean(p?.trim()));
 
-    const decision = await routeVoiceTranscript({
-      transcript: text,
-      repos,
-      stickyTarget: this.voiceTarget,
-      activeRepoId: repoRegistry.getActive()?.id,
-      llmClassify: this.opts.voiceRepoClassifier,
+    this.voiceTarget = "meta";
+    sessionManager.select("meta");
+    this.broadcastSnapshot();
+    await sessionManager.sendMessage("meta", text, "voice", {
+      extraContext: extraParts.length > 0 ? extraParts.join("\n") : undefined,
     });
-
-    switch (decision.kind) {
-      case "switch_meta": {
-        this.voiceTarget = "meta";
-        sessionManager.select("meta");
-        this.broadcastSnapshot();
-        if (decision.trailingCommand) {
-          await sessionManager.sendMessage("meta", decision.trailingCommand, "voice");
-        } else {
-          this.speakDirect("Target: Meta.");
-          this.broadcast({
-            type: "notification",
-            level: "info",
-            title: "Voice target",
-            body: "Meta Coordinator",
-          });
-        }
-        return;
-      }
-      case "switch_repo": {
-        this.voiceTarget = decision.repo.id;
-        const bot = sessionManager.getOrCreateRepoBot(decision.repo);
-        sessionManager.select(bot.id);
-        this.broadcastSnapshot();
-        if (decision.trailingCommand) {
-          await sessionManager.sendMessage(bot.id, decision.trailingCommand, "voice", {
-            promptPrefix: voicePrefix(decision.repo),
-          });
-        } else {
-          this.speakDirect(`Target: ${decision.repo.name}.`);
-          this.broadcast({
-            type: "notification",
-            level: "info",
-            title: "Voice target",
-            body: decision.repo.name,
-          });
-        }
-        return;
-      }
-      case "direct_repo": {
-        const bot = sessionManager.getOrCreateRepoBot(decision.repo);
-        sessionManager.select(bot.id);
-        this.broadcastSnapshot();
-        await sessionManager.sendMessage(bot.id, decision.command, "voice", {
-          promptPrefix: voicePrefix(decision.repo),
-        });
-        return;
-      }
-      case "meta_with_targets": {
-        sessionManager.select("meta");
-        this.broadcastSnapshot();
-        const extra = `${formatResolvedTargetsContext(decision.repos, (r) =>
-          sessionManager.repoBotSessionId(r.id),
-        )}\n[Voice Safety: start your first sentence by naming the target repositories.]`;
-        await sessionManager.sendMessage("meta", decision.command, "voice", {
-          extraContext: extra,
-        });
-        return;
-      }
-      case "clarify": {
-        this.pendingVoiceClarification = {
-          originalTranscript: text,
-          candidates: decision.candidates,
-          ts: Date.now(),
-        };
-        sessionManager.select("meta");
-        this.broadcastSnapshot();
-        postMetaChat("user", text, "voice");
-        postMetaChat("assistant", decision.question, "text");
-        return;
-      }
-      case "meta": {
-        sessionManager.select("meta");
-        this.broadcastSnapshot();
-        const slotted = sortReposForVoiceSlots(repos);
-        const manifestLine = slotted
-          .map(
-            (r, i) => `${i + 1}:${r.name}${r.aliases?.length ? ` (${r.aliases.join("/")})` : ""}`,
-          )
-          .join(", ");
-        const extra = manifestLine
-          ? `[Registered Repos: ${manifestLine}]\n[Voice Safety: if acting on a repository, start your first sentence with "In <repo-name>,"]`
-          : undefined;
-        await sessionManager.sendMessage("meta", decision.command, "voice", {
-          extraContext: extra,
-        });
-        return;
-      }
-    }
   }
 
   private handleVoiceProxy(clientWs: WebSocket): void {
@@ -1147,6 +1063,19 @@ export class KeelDaemon {
     });
 
     clientWs.on("message", (data: Buffer, isBinary: boolean) => {
+      if (!isBinary) {
+        const text = data.toString("utf8");
+        if (text.includes('"playback_done"')) {
+          try {
+            const msg = JSON.parse(text) as { type?: string };
+            if (msg.type === "playback_done") {
+              this.activeSpokenTts = undefined;
+            }
+          } catch {
+            // ignore non-JSON frame
+          }
+        }
+      }
       if (upstream.readyState === WebSocket.OPEN) {
         upstream.send(data, { binary: isBinary });
       } else if (upstream.readyState === WebSocket.CONNECTING && queued.length < 64) {
@@ -1160,11 +1089,30 @@ export class KeelDaemon {
       }
       if (!isBinary) {
         const text = data.toString("utf8");
-        if (text.includes('"tts_end"') && text.includes('"interrupted"')) {
+        if (text.includes('"tts_end"')) {
           try {
-            const msg = JSON.parse(text) as { type?: string; interrupted?: boolean };
+            const msg = JSON.parse(text) as {
+              type?: string;
+              id?: string;
+              interrupted?: boolean;
+              spokenText?: string;
+            };
             if (msg.type === "tts_end" && msg.interrupted === true) {
-              void this.opts.sessionManager?.abort().catch(() => {});
+              // Record interruption context without killing running agent tools.
+              if (this.activeSpokenTts) {
+                this.pendingInterruptionContext = {
+                  id: msg.id ?? this.activeSpokenTts.id,
+                  sessionId: this.activeSpokenTts.sessionId,
+                  fullText: this.activeSpokenTts.fullText,
+                  ...(typeof msg.spokenText === "string" && msg.spokenText.trim()
+                    ? { spokenText: msg.spokenText.trim() }
+                    : {}),
+                  ts: Date.now(),
+                };
+              }
+              this.activeSpokenTts = undefined;
+            } else if (msg.type === "tts_end" && msg.interrupted === false) {
+              // Keep activeSpokenTts alive during tail playback until playback_done.
             }
           } catch {
             // ignore non-JSON frame

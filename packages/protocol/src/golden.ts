@@ -348,6 +348,8 @@ export function buildGoldenVectors(): GoldenVectors {
     { type: "ptt_start" },
     { type: "ptt_end" },
     { type: "interrupt" },
+    { type: "interrupt", playedMs: 1250 },
+    { type: "commit" },
     { type: "playback_done" },
   ];
 
@@ -364,7 +366,10 @@ export function buildGoldenVectors(): GoldenVectors {
     { type: "stt_partial", committed: "Fix token", tentative: "refresh" },
     { type: "stt_final", id: "u-1", text: "Fix token refresh" },
     { type: "tts_start", id: "a-1", rate: 24000 },
+    { type: "tts_pause", id: "a-2" },
+    { type: "tts_resume", id: "a-2" },
     { type: "tts_end", id: "a-1", interrupted: false },
+    { type: "tts_end", id: "a-2", interrupted: true, spokenText: "On it. Spawned" },
     { type: "voice_error", message: "stt unavailable" },
   ];
 

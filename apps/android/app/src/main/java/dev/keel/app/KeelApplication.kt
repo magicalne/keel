@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import dev.keel.app.data.KeelClient
 import dev.keel.app.protocol.ClientCommandDto
+import dev.keel.app.voice.DictationController
 import dev.keel.app.voice.VoiceController
 
 /**
@@ -17,6 +18,8 @@ class KeelApplication : Application() {
     private set
   lateinit var voiceController: VoiceController
     private set
+  lateinit var dictationController: DictationController
+    private set
 
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -25,8 +28,9 @@ class KeelApplication : Application() {
     instance = this
     client = KeelClient()
     voiceController = VoiceController(applicationContext) { transcript ->
-      client.send(ClientCommandDto.Chat(text = transcript, source = "voice"))
+      client.send(ClientCommandDto.Chat(text = transcript, source = "voice", sessionId = "meta"))
     }
+    dictationController = DictationController()
     registerNetworkReconnectWatcher()
   }
 

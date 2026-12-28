@@ -82,6 +82,14 @@ def tap(x: int, y: int) -> None:
     shell(f"input tap {x} {y}")
 
 
+def hold_at(x: int, y: int, duration_ms: int = 900) -> None:
+    shell(f"input swipe {x} {y} {x} {y} {duration_ms}")
+
+
+def drag(x1: int, y1: int, x2: int, y2: int, duration_ms: int = 900) -> None:
+    shell(f"input swipe {x1} {y1} {x2} {y2} {duration_ms}")
+
+
 def must_tap_pattern(label: str, pattern: str, timeout: float = 12.0) -> None:
     deadline = time.time() + timeout
     last = ""
@@ -236,6 +244,13 @@ def main() -> None:
         dismiss_ime()
         wait_for("Updated agy worker", timeout=12.0)
         time.sleep(0.5)
+        wt_xml = dump()
+        assert 'content-desc="Hold to dictate"' in wt_xml, (
+            f"Missing inline Hold to dictate in worktree chat. {summarize_xml(wt_xml)}"
+        )
+        assert 'content-desc="Start Meta live voice"' not in wt_xml, (
+            "Meta Live Voice button must be hidden in worktree chat!"
+        )
         snap("08-worktree-chat.png")
 
         # 09 Standalone SessionDiffSheet via ⋮ -> Diff & Ship
@@ -283,17 +298,51 @@ def main() -> None:
         time.sleep(0.2)
         dismiss_ime()
 
-        # 13 Voice Stage Overlay -> select 1 api-gateway -> closing lands straight in api-gateway chat!
-        must_tap_desc("Tap to speak")
-        wait_for("Live Voice", timeout=10.0)
-        wait_for("1 api-gateway", timeout=10.0)
+        # 13 Inline Hold-to-Dictate (mic icon, slide-left cancel, empty pill) + Meta-Only Live Voice
+        meta_xml = wait_for("Hold to dictate", timeout=10.0)
+        mic_pos = center_of(meta_xml, r'content-desc="Hold to dictate"')
+        assert mic_pos is not None, f"Could not locate Hold to dictate icon. {summarize_xml(meta_xml)}"
+        hold_at(*mic_pos, 900)
+        dict_xml = wait_for("quick brown fox", timeout=10.0)
+        assert 'content-desc="Send message"' in dict_xml, (
+            f"Send button missing after mic dictation. {summarize_xml(dict_xml)}"
+        )
+        time.sleep(0.3)
+        snap("13a-dictation-result.png")
+        must_tap_desc("Send message")
+        wait_for("Meta noted: quick brown fox", timeout=10.0)
+
+        # Slide-left-to-cancel on mic icon must NOT populate draft
+        meta_xml = wait_for("Hold to dictate", timeout=10.0)
+        mic_pos = center_of(meta_xml, r'content-desc="Hold to dictate"')
+        assert mic_pos is not None
+        drag(mic_pos[0], mic_pos[1], max(40, mic_pos[0] - 280), mic_pos[1], 900)
+        time.sleep(0.6)
+        cancel_xml = dump()
+        assert 'content-desc="Send message"' not in cancel_xml, (
+            f"Slide-left cancel still inserted draft! {summarize_xml(cancel_xml)}"
+        )
+
+        # Hold anywhere on empty pill must also dictate into draft
+        input_pos = center_of(cancel_xml, r'content-desc="Message input"')
+        assert input_pos is not None, f"Could not locate Message input. {summarize_xml(cancel_xml)}"
+        hold_at(*input_pos, 900)
+        pill_xml = wait_for('content-desc="Send message"', timeout=10.0)
+        assert "quick brown fox" in pill_xml, (
+            f"Empty-pill hold did not populate transcript. {summarize_xml(pill_xml)}"
+        )
+        must_tap_desc("Send message")
+        wait_for("Start Meta live voice", timeout=10.0)
+
+        must_tap_desc("Start Meta live voice")
+        vs_xml = wait_for("Meta Live Voice", timeout=10.0)
+        assert "Audio On" in vs_xml, f"Missing Audio On on VoiceStage. {summarize_xml(vs_xml)}"
+        assert "Push-to-Talk" not in vs_xml and "Hands-Free" not in vs_xml, (
+            f"Old voice mode toggle still visible on VoiceStage! {summarize_xml(vs_xml)}"
+        )
         time.sleep(0.5)
         snap("13-voice-stage.png")
-        must_tap_text("1 api-gateway")
-        time.sleep(0.3)
         must_tap_desc("Close voice stage")
-        wait_for("api-gateway", timeout=10.0)
-        must_tap_desc("Return to Meta")
         wait_for("Meta Coordinator", timeout=10.0)
 
         # 14 Approve decision directly from Chat Home -> open Missions & Activity hub

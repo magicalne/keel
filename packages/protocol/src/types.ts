@@ -402,7 +402,8 @@ export type VoiceClientFrame =
   | { type: "hello"; token: string; client: ClientKind; mode: VoiceMode }
   | { type: "ptt_start" }
   | { type: "ptt_end" }
-  | { type: "interrupt" }
+  | { type: "interrupt"; playedMs?: number }
+  | { type: "commit" }
   | { type: "playback_done" };
 
 export type VoiceServerFrame =
@@ -418,5 +419,7 @@ export type VoiceServerFrame =
   | { type: "stt_partial"; committed: string; tentative: string }
   | { type: "stt_final"; id: string; text: string }
   | { type: "tts_start"; id: string; rate: number }
-  | { type: "tts_end"; id: string; interrupted: boolean }
+  | { type: "tts_pause"; id: string }
+  | { type: "tts_resume"; id: string }
+  | { type: "tts_end"; id: string; interrupted: boolean; spokenText?: string }
   | { type: "voice_error"; message: string };

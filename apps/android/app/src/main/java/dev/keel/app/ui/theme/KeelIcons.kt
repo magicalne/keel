@@ -140,6 +140,27 @@ object KeelIcons {
     }
   }
 
+  val LiveVoice: ImageVector by lazy {
+    strokeIcon("LiveVoice") {
+      path(
+        stroke = SolidColor(Color.White),
+        strokeLineWidth = 2.2f,
+        strokeLineCap = StrokeCap.Round,
+      ) {
+        moveTo(4f, 10f)
+        verticalLineTo(14f)
+        moveTo(8f, 6f)
+        verticalLineTo(18f)
+        moveTo(12f, 3f)
+        verticalLineTo(21f)
+        moveTo(16f, 7f)
+        verticalLineTo(17f)
+        moveTo(20f, 10f)
+        verticalLineTo(14f)
+      }
+    }
+  }
+
   val Keyboard: ImageVector by lazy {
     strokeIcon("Keyboard") {
       path(

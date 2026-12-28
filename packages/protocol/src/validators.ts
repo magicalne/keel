@@ -455,7 +455,22 @@ export function parseVoiceClientFrame(raw: unknown): ValidationResult<VoiceClien
     case "ptt_end":
       return { ok: true, value: { type: "ptt_end" } };
     case "interrupt":
-      return { ok: true, value: { type: "interrupt" } };
+      if (
+        raw.playedMs !== undefined &&
+        raw.playedMs !== null &&
+        (typeof raw.playedMs !== "number" || !Number.isFinite(raw.playedMs) || raw.playedMs < 0)
+      ) {
+        return { ok: false, error: "invalid interrupt.playedMs" };
+      }
+      return {
+        ok: true,
+        value: {
+          type: "interrupt",
+          ...(typeof raw.playedMs === "number" ? { playedMs: raw.playedMs } : {}),
+        },
+      };
+    case "commit":
+      return { ok: true, value: { type: "commit" } };
     case "playback_done":
       return { ok: true, value: { type: "playback_done" } };
     default:

@@ -232,11 +232,49 @@ describe("repo-router pure logic", () => {
     );
     expect(resolveClarificationReply("project 2", [repos[0]!], repos)).toEqual(repos[3]!);
     expect(resolveClarificationReply("cancel", [repos[0]!], repos)).toBe("cancel");
+
+    // Empty-repo clarify decision from LLM MUST fall back to Meta (never hijack!)
+    const emptyClarify = await routeVoiceTranscript({
+      transcript: "me you",
+      repos,
+      stickyTarget: "meta",
+      llmClassify: async () => ({
+        action: "clarify",
+        repoIds: [],
+        confidence: 0.4,
+        cleanedCommand: "me you",
+        clarifyQuestion: "Which repo?",
+      }),
+    });
+    expect(emptyClarify).toEqual({ kind: "meta", command: "me you" });
+
+    // recentTurns and interruptedAssistantText are forwarded to llmClassify
+    let seenRecent: Array<{ role: "user" | "assistant"; text: string }> | undefined;
+    let seenInterrupted: string | undefined;
+    await routeVoiceTranscript({
+      transcript: "yeah scan it",
+      repos,
+      stickyTarget: "meta",
+      recentTurns: [{ role: "assistant", text: "Want me to scan your repos?" }],
+      interruptedAssistantText: "Want me to scan",
+      llmClassify: async (inp) => {
+        seenRecent = inp.recentTurns;
+        seenInterrupted = inp.interruptedAssistantText;
+        return {
+          action: "meta",
+          repoIds: [],
+          confidence: 0.95,
+          cleanedCommand: inp.transcript,
+        };
+      },
+    });
+    expect(seenRecent).toEqual([{ role: "assistant", text: "Want me to scan your repos?" }]);
+    expect(seenInterrupted).toBe("Want me to scan");
   });
 });
 
 describe("@keel/daemon hybrid @repo & voice target routing", () => {
-  test("routes text @repo directly, multi-repo to Meta with targets, and voice switch/clarify end-to-end", async () => {
+  test("routes text @repo directly, multi-repo to Meta with targets, and voice directly to Meta without classifier", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "keel-router-"));
     try {
       const wsDir = join(tmp, "ws");
@@ -307,18 +345,6 @@ describe("@keel/daemon hybrid @repo & voice target routing", () => {
         sessionManager,
         hostConfig: cfg,
         writePairJson: false,
-        voiceRepoClassifier: async ({ transcript }) => {
-          if (transcript.includes("ambiguous")) {
-            return {
-              action: "clarify",
-              repoIds: [apiRepo.id, keelRepo.id],
-              confidence: 0.5,
-              cleanedCommand: transcript,
-              clarifyQuestion: "Did you mean api-gateway or keel?",
-            };
-          }
-          return null;
-        },
       });
       const pair = await daemon.listen(0, "127.0.0.1");
       const ws = new WebSocket(`ws://127.0.0.1:${pair.port}/ws`);
@@ -395,22 +421,17 @@ describe("@keel/daemon hybrid @repo & voice target routing", () => {
       expect(metaCalls[0]?.text).toContain(`"repoId":"${keelRepo.id}"`);
       expect(metaCalls[0]?.text).toContain(`"repoId":"${apiRepo.id}"`);
 
-      // 4. Voice clarification gate -> follow-up resolves directly to api-gateway with safety prefix
+      // 4. Voice turns route straight to Meta (zero classifier, zero clarify hijack, never leaves Meta)
+      const callsBeforeVoice = adapterCalls.length;
+      const metaBeforeVoice = metaCalls.length;
       ws.send(JSON.stringify({ type: "chat", text: "ambiguous check build", source: "voice" }));
-      await waitFor(
-        (e) =>
-          e.type === "chat_final" &&
-          e.entry.role === "assistant" &&
-          e.entry.text === "Did you mean api-gateway or keel?",
-      );
-      const callsBeforeClarify = adapterCalls.length;
-      ws.send(JSON.stringify({ type: "chat", text: "project 1", source: "voice" }));
       await new Promise((r) => setTimeout(r, 80));
-      expect(adapterCalls.length).toBe(callsBeforeClarify + 1);
-      expect(adapterCalls.at(-1)?.prompt).toContain('In api-gateway,"');
-      expect(adapterCalls.at(-1)?.prompt).toContain("ambiguous check build");
+      expect(adapterCalls.length).toBe(callsBeforeVoice);
+      expect(metaCalls.length).toBe(metaBeforeVoice + 1);
+      expect(metaCalls.at(-1)?.text).toContain("[Registered Repos:");
+      expect(metaCalls.at(-1)?.text).toContain("User: ambiguous check build");
 
-      // 5. voice_target_set updates snapshot voiceTarget
+      // 5. voice_target_set updates snapshot voiceTarget (backward-compatible)
       ws.send(JSON.stringify({ type: "voice_target_set", target: apiRepo.id }));
       await waitFor((e) => e.type === "state_snapshot" && e.snapshot.voiceTarget === apiRepo.id);
 
@@ -528,6 +549,195 @@ describe("@keel/daemon hybrid @repo & voice target routing", () => {
       expect(metaCalls[0]).toContain("keel / fix-sse-dedupe");
       expect(sm.getLastReturnedNote()).toBeUndefined();
 
+      await keel.stop();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("barge-in injects spoken interruption context without aborting tools, and TTS ignores non-Meta sessions", async () => {
+    const { startVoiceSidecar } = await import("@keel/voice-sidecar");
+    const tmp = mkdtempSync(join(tmpdir(), "keel-barge-ctx-"));
+    try {
+      const wsDir = join(tmp, "ws");
+      const dataDir = join(tmp, "data");
+      const keelDirPath = join(wsDir, "keel");
+      makeGitRepo(keelDirPath, "Keel control plane");
+
+      const registry = new RepoRegistry({ dataDir, workspaceDir: wsDir });
+      await registry.importRepo(keelDirPath, { activate: true });
+
+      const metaCalls: string[] = [];
+      let abortCount = 0;
+      const runtime: DurableRuntime = {
+        open: async () => {},
+        resume: () => {},
+        close: async () => {},
+        watchEvents: () => () => {},
+        submit: async (_sid, input) => {
+          metaCalls.push(input.content);
+          return { submissionId: `s-${metaCalls.length}`, wait: async () => ({ status: "done" }) };
+        },
+        abort: async () => {
+          abortCount += 1;
+        },
+        signal: async () => ({ status: "delivered" }),
+        configure: async () => {},
+        reset: async () => {},
+        registerBeforeToolHook: () => {},
+      };
+
+      const keel = createKeel({
+        profileId: "personal-ade",
+        sqlitePath: join(dataDir, "keel.sqlite"),
+        runtime,
+      });
+      await keel.start();
+
+      const cfg = {
+        token: "tok",
+        machine: "box",
+        defaultProfile: "personal-ade",
+        defaultAgent: "pi",
+        defaultThinkingLevel: "off" as const,
+        defaultMode: "accept-edits" as const,
+        ttsMuted: false,
+        ttsProvider: "auto",
+      };
+      const sessionManager = new SessionManager({
+        dataDir,
+        keel,
+        hostConfig: cfg,
+        repoRegistry: registry,
+      });
+
+      const sidecar = await startVoiceSidecar({
+        token: "tok",
+        fake: true,
+        synthesize: async (_text, signal, onChunk) => {
+          for (let i = 0; i < 10; i++) {
+            if (signal.aborted) return;
+            onChunk(Buffer.alloc(4800));
+            await Bun.sleep(50);
+          }
+        },
+      });
+
+      const daemon = new KeelDaemon({
+        keel,
+        token: "tok",
+        machine: "box",
+        repoRegistry: registry,
+        sessionManager,
+        hostConfig: cfg,
+        writePairJson: false,
+        voice: { url: () => sidecar.url, ready: () => true },
+      });
+      const pair = await daemon.listen(0, "127.0.0.1");
+      const ctrlWs = new WebSocket(`ws://127.0.0.1:${pair.port}/ws`);
+      const voiceWs = new WebSocket(`ws://127.0.0.1:${pair.port}/voice`);
+      const vFrames: Array<Record<string, any>> = [];
+
+      await Promise.all([
+        new Promise<void>((resolve) => {
+          ctrlWs.once("open", () =>
+            ctrlWs.send(JSON.stringify({ type: "hello", token: "tok", client: "test" })),
+          );
+          ctrlWs.on("message", (d) => {
+            if (JSON.parse(d.toString()).type === "hello_ok") resolve();
+          });
+        }),
+        new Promise<void>((resolve) => {
+          voiceWs.once("open", () =>
+            voiceWs.send(
+              JSON.stringify({ type: "hello", token: "tok", client: "test", mode: "vad" }),
+            ),
+          );
+          voiceWs.on("message", (d, isBin) => {
+            if (isBin) return;
+            const m = JSON.parse(d.toString());
+            vFrames.push(m);
+            if (m.type === "voice_hello_ok") resolve();
+          });
+        }),
+      ]);
+
+      // Emit an assistant reply so daemon speaks it via /voice
+      keel.projections.publish({
+        type: "chat_final",
+        entry: {
+          id: "a-barge-1",
+          sessionId: "meta",
+          role: "assistant",
+          text: "In keel, I can run the test suite and check recent commits for regressions right now.",
+          source: "text",
+          ts: Date.now(),
+          agentId: "meta",
+          status: "final",
+        },
+      });
+      await new Promise<void>((resolve, reject) => {
+        const start = performance.now();
+        const t = setInterval(() => {
+          if (vFrames.some((f) => f.type === "tts_start")) {
+            clearInterval(t);
+            resolve();
+          } else if (performance.now() - start > 1500) {
+            clearInterval(t);
+            reject(new Error("timeout waiting for tts_start"));
+          }
+        }, 5);
+      });
+
+      // Manual interrupt with playedMs -> must NOT abort running session/tools!
+      voiceWs.send(JSON.stringify({ type: "interrupt", playedMs: 260 }));
+      await new Promise<void>((resolve, reject) => {
+        const start = performance.now();
+        const t = setInterval(() => {
+          if (vFrames.some((f) => f.type === "tts_end" && f.interrupted === true)) {
+            clearInterval(t);
+            resolve();
+          } else if (performance.now() - start > 1000) {
+            clearInterval(t);
+            reject(new Error("timeout waiting for tts_end"));
+          }
+        }, 5);
+      });
+      expect(abortCount).toBe(0);
+
+      // Voice turn routes straight to Meta with barge-in context
+      ctrlWs.send(
+        JSON.stringify({ type: "chat", text: "actually just check git status", source: "voice" }),
+      );
+      await Bun.sleep(100);
+
+      expect(metaCalls.length).toBe(1);
+      expect(metaCalls[0]).toContain("[Voice Barge-In Context:");
+      expect(metaCalls[0]).toContain("In keel, I can run");
+      expect(metaCalls[0]).toContain("User: actually just check git status");
+
+      // Non-Meta session completion must NOT trigger TTS playback over Meta Live Voice
+      const ttsStartsBefore = vFrames.filter((f) => f.type === "tts_start").length;
+      keel.projections.publish({
+        type: "chat_final",
+        entry: {
+          id: "a-worker-1",
+          sessionId: "sess-worker-1",
+          role: "assistant",
+          text: "Background worker finished a long refactor.",
+          source: "text",
+          ts: Date.now(),
+          agentId: "agy",
+          status: "final",
+        },
+      });
+      await Bun.sleep(120);
+      expect(vFrames.filter((f) => f.type === "tts_start").length).toBe(ttsStartsBefore);
+
+      ctrlWs.close();
+      voiceWs.close();
+      await daemon.close();
+      await sidecar.close();
       await keel.stop();
     } finally {
       rmSync(tmp, { recursive: true, force: true });

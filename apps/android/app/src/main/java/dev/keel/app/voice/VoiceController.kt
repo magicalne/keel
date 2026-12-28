@@ -3,12 +3,15 @@ package dev.keel.app.voice
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import dev.keel.app.data.SavedConnection
@@ -40,6 +43,8 @@ data class VoiceUiState(
   val state: String = "idle", // idle | connecting | reconnecting | listening | thinking | speaking
   val committedCaption: String = "",
   val tentativeCaption: String = "",
+  val vadSpeaking: Boolean = false,
+  val hasPendingTurn: Boolean = false,
   val rmsLevel: Float = 0f,
   val engineLabel: String = "Parakeet + Silero VAD",
   val error: String? = null,
@@ -85,8 +90,15 @@ class VoiceController(
   private val playbackGen = AtomicLong(0L)
   private val playerRunning = AtomicBoolean(false)
   private val ttsPlaying = AtomicBoolean(false)
+  private val ttsPaused = AtomicBoolean(false)
+  private val pauseMonitor = Object()
+  @Volatile
+  private var currentTtsSampleRate: Int = 24000
   @Volatile
   private var playerThread: Thread? = null
+
+  private val audioManager: AudioManager? = appContext.getSystemService(AudioManager::class.java)
+  private var savedAudioMode: Int? = null
 
   @Volatile
   private var activeConnection: SavedConnection? = null
@@ -102,9 +114,69 @@ class VoiceController(
     activeMode = mode
     retryDelayMs = 800L
     handler.removeCallbacksAndMessages(null)
+    configureCommunicationAudio()
     KeelVoiceService.start(appContext, "Connecting voice…")
     _ui.value = VoiceUiState(active = true, mode = mode, state = "connecting")
     openVoiceSocket(connection, mode)
+  }
+
+  private fun configureCommunicationAudio() {
+    val am = audioManager ?: return
+    runCatching {
+      if (savedAudioMode == null) {
+        savedAudioMode = am.mode
+      }
+      am.mode = AudioManager.MODE_IN_COMMUNICATION
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val devices = am.availableCommunicationDevices
+        val external = devices.firstOrNull { d ->
+          d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            d.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+            d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            d.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+        val target = external ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        if (target != null) {
+          am.setCommunicationDevice(target)
+        }
+      } else {
+        @Suppress("DEPRECATION")
+        if (!am.isWiredHeadsetOn && !am.isBluetoothScoOn) {
+          @Suppress("DEPRECATION")
+          am.isSpeakerphoneOn = true
+        }
+      }
+    }
+  }
+
+  private fun restoreAudioMode() {
+    val am = audioManager ?: return
+    runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        am.clearCommunicationDevice()
+      } else {
+        @Suppress("DEPRECATION")
+        am.isSpeakerphoneOn = false
+      }
+      am.mode = savedAudioMode ?: AudioManager.MODE_NORMAL
+      savedAudioMode = null
+    }
+  }
+
+  private fun currentPlayedMs(): Long? {
+    synchronized(audioTrackLock) {
+      val track = audioTrack ?: return null
+      val frames = runCatching { track.playbackHeadPosition.toLong() and 0xffffffffL }.getOrNull()
+        ?: return null
+      return (frames * 1000L) / currentTtsSampleRate.coerceAtLeast(1)
+    }
+  }
+
+  private fun notifyPauseMonitor() {
+    synchronized(pauseMonitor) {
+      pauseMonitor.notifyAll()
+    }
   }
 
   private fun openVoiceSocket(connection: SavedConnection, mode: String) {
@@ -166,29 +238,64 @@ class VoiceController(
             }
             is VoiceServerFrameDto.SttPartial -> {
               _ui.update {
-                it.copy(committedCaption = frame.committed, tentativeCaption = frame.tentative)
+                it.copy(
+                  committedCaption = frame.committed,
+                  tentativeCaption = frame.tentative,
+                  hasPendingTurn = frame.committed.isNotBlank() || frame.tentative.isNotBlank(),
+                )
               }
             }
             is VoiceServerFrameDto.SttFinal -> {
               _ui.update {
-                it.copy(committedCaption = frame.text, tentativeCaption = "")
+                it.copy(
+                  committedCaption = frame.text,
+                  tentativeCaption = "",
+                  vadSpeaking = false,
+                  hasPendingTurn = false,
+                )
               }
               onFinalTranscript(frame.text)
             }
             is VoiceServerFrameDto.TtsStart -> {
+              ttsPaused.set(false)
+              notifyPauseMonitor()
               playbackGen.incrementAndGet()
               playbackQueue.clear()
               prepareAudioTrack(frame.rate)
               if (audioTrack != null) {
                 ttsPlaying.set(true)
+                _ui.update { it.copy(hasPendingTurn = false) }
                 ensurePlayerThread()
               } else {
                 ttsPlaying.set(false)
               }
             }
+            is VoiceServerFrameDto.TtsPause -> {
+              ttsPaused.set(true)
+              synchronized(audioTrackLock) {
+                runCatching { audioTrack?.pause() }
+              }
+              _ui.update { it.copy(state = "listening", hasPendingTurn = true) }
+              val label = if (activeMode == "ptt") "Push-to-Talk ready" else "Listening (Hands-Free)"
+              KeelVoiceService.updateStatus(appContext, label)
+            }
+            is VoiceServerFrameDto.TtsResume -> {
+              ttsPaused.set(false)
+              synchronized(audioTrackLock) {
+                runCatching { audioTrack?.play() }
+              }
+              notifyPauseMonitor()
+              _ui.update { it.copy(state = "speaking", hasPendingTurn = false) }
+              KeelVoiceService.updateStatus(appContext, "Speaking reply…")
+            }
             is VoiceServerFrameDto.TtsEnd -> {
               if (frame.interrupted) {
+                ttsPaused.set(false)
+                notifyPauseMonitor()
                 flushAudioTrack()
+                if (_ui.value.state == "speaking") {
+                  _ui.update { it.copy(state = "listening") }
+                }
               } else if (ttsPlaying.get()) {
                 playbackQueue.offer(playbackGen.get() to ByteArray(0))
                 ensurePlayerThread()
@@ -200,11 +307,11 @@ class VoiceController(
               _ui.update { it.copy(error = frame.message) }
             }
             is VoiceServerFrameDto.Vad -> {
-              if (frame.speaking && (_ui.value.state == "speaking" || ttsPlaying.get())) {
-                flushAudioTrack()
-                _ui.update { it.copy(state = "listening") }
-                val label = if (activeMode == "ptt") "Push-to-Talk ready" else "Listening (Hands-Free)"
-                KeelVoiceService.updateStatus(appContext, label)
+              _ui.update {
+                it.copy(
+                  vadSpeaking = frame.speaking,
+                  hasPendingTurn = if (frame.speaking && activeMode == "vad") true else it.hasPendingTurn,
+                )
               }
             }
           }
@@ -281,15 +388,25 @@ class VoiceController(
   }
 
   fun interrupt() {
+    val playedMs = currentPlayedMs()
+    ttsPaused.set(false)
+    notifyPauseMonitor()
     flushAudioTrack()
-    send(VoiceClientFrameDto.Interrupt)
-    _ui.update { it.copy(state = "listening") }
+    send(VoiceClientFrameDto.Interrupt(playedMs = playedMs))
+    _ui.update { it.copy(state = "listening", hasPendingTurn = false) }
+  }
+
+  fun commitUtterance() {
+    send(VoiceClientFrameDto.Commit)
+    _ui.update { it.copy(state = "thinking", vadSpeaking = false, hasPendingTurn = false) }
   }
 
   fun stop() {
     stoppedByUser = true
     wsLive.set(false)
     recording.set(false)
+    ttsPaused.set(false)
+    notifyPauseMonitor()
     activeConnection = null
     handler.removeCallbacksAndMessages(null)
     val prev = socket
@@ -297,6 +414,7 @@ class VoiceController(
     runCatching { prev?.close(1000, "voice stopped") }
     stopPlayerThread()
     releaseAudioTrack()
+    restoreAudioMode()
     KeelVoiceService.stop(appContext)
     _ui.value = VoiceUiState(active = false)
   }
@@ -413,6 +531,19 @@ class VoiceController(
       val self = Thread.currentThread()
       try {
         while (playerRunning.get() && playerThread === self) {
+          if (ttsPaused.get()) {
+            synchronized(pauseMonitor) {
+              while (ttsPaused.get() && playerRunning.get() && playerThread === self) {
+                try {
+                  pauseMonitor.wait(200)
+                } catch (_: InterruptedException) {
+                  return@thread
+                }
+              }
+            }
+            continue
+          }
+
           val item = try {
             playbackQueue.poll(200, TimeUnit.MILLISECONDS)
           } catch (_: InterruptedException) {
@@ -438,11 +569,32 @@ class VoiceController(
           val track = audioTrack ?: continue
           var offset = 0
           while (offset < data.size && playerRunning.get() && gen == playbackGen.get()) {
+            if (ttsPaused.get()) {
+              synchronized(pauseMonitor) {
+                while (ttsPaused.get() && playerRunning.get() && playerThread === self && gen == playbackGen.get()) {
+                  try {
+                    pauseMonitor.wait(200)
+                  } catch (_: InterruptedException) {
+                    return@thread
+                  }
+                }
+              }
+              if (!playerRunning.get() || gen != playbackGen.get()) break
+              continue
+            }
             val chunkLen = (data.size - offset).coerceAtMost(4800)
             val written = runCatching {
-              track.write(data, offset, chunkLen)
+              track.write(data, offset, chunkLen, AudioTrack.WRITE_NON_BLOCKING)
             }.getOrDefault(-1)
-            if (written <= 0) break
+            if (written < 0) break
+            if (written == 0) {
+              try {
+                Thread.sleep(10L)
+              } catch (_: InterruptedException) {
+                return@thread
+              }
+              continue
+            }
             offset += written
           }
         }
@@ -459,11 +611,14 @@ class VoiceController(
 
   private fun stopPlayerThread() {
     playerRunning.set(false)
+    ttsPaused.set(false)
+    notifyPauseMonitor()
     playerThread?.interrupt()
     playerThread = null
   }
 
   private fun prepareAudioTrack(sampleRate: Int) {
+    currentTtsSampleRate = sampleRate
     synchronized(audioTrackLock) {
       runCatching {
         audioTrack?.pause()
@@ -481,7 +636,7 @@ class VoiceController(
         AudioTrack.Builder()
           .setAudioAttributes(
             AudioAttributes.Builder()
-              .setUsage(AudioAttributes.USAGE_ASSISTANT)
+              .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
               .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
               .build(),
           )
@@ -503,11 +658,12 @@ class VoiceController(
     playbackGen.incrementAndGet()
     playbackQueue.clear()
     ttsPlaying.set(false)
+    ttsPaused.set(false)
+    notifyPauseMonitor()
     synchronized(audioTrackLock) {
       runCatching {
         audioTrack?.pause()
         audioTrack?.flush()
-        audioTrack?.play()
       }
     }
   }
@@ -516,6 +672,8 @@ class VoiceController(
     playbackGen.incrementAndGet()
     playbackQueue.clear()
     ttsPlaying.set(false)
+    ttsPaused.set(false)
+    notifyPauseMonitor()
     synchronized(audioTrackLock) {
       runCatching {
         audioTrack?.pause()

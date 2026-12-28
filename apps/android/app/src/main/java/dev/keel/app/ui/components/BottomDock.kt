@@ -1,20 +1,33 @@
 package dev.keel.app.ui.components
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
@@ -26,33 +39,51 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.keel.app.protocol.RepoRecordDto
 import dev.keel.app.ui.theme.KeelIcons
 import dev.keel.app.ui.theme.LocalKeelSemantics
+import dev.keel.app.voice.DictationUiState
+import kotlin.math.roundToInt
 
 /**
  * Always-visible chat composer for Keel's Chat-First Android ADE.
- * Stays open after send, shows dynamic @repo / slash chips when typed,
- * and morphs the right button between Voice (mic), Send (up arrow), and Stop.
+ * Option A inline Hold-to-Dictate: press & hold the inline mic OR anywhere on
+ * the empty input pill to dictate straight into `draft` (slide left to cancel).
+ * Right button shows Meta Live Voice (only in Meta chat), Send (with draft), or Stop (busy).
  */
 @Composable
 fun KeelChatComposer(
   draft: String,
   placeholder: String,
   isBusy: Boolean,
+  isMeta: Boolean = true,
+  dictation: DictationUiState = DictationUiState(),
   repos: List<RepoRecordDto>,
   recentRepoIds: Set<String>,
   canDiff: Boolean,
@@ -60,6 +91,10 @@ fun KeelChatComposer(
   onSendText: () -> Unit,
   onStartVoice: () -> Unit,
   onAbort: () -> Unit,
+  onDictationStart: () -> Unit = {},
+  onDictationCancelChange: (Boolean) -> Unit = {},
+  onDictationEnd: () -> Unit = {},
+  onDictationCancel: () -> Unit = {},
   onOpenModelConfig: () -> Unit,
   onOpenDiff: () -> Unit,
   onOpenMissions: () -> Unit,
@@ -69,8 +104,23 @@ fun KeelChatComposer(
 ) {
   val cs = MaterialTheme.colorScheme
   val sem = LocalKeelSemantics.current
+  val density = LocalDensity.current
+  val haptics = LocalHapticFeedback.current
+  val focusManager = LocalFocusManager.current
+  val keyboardController = LocalSoftwareKeyboardController.current
   var actionsOpen by remember { mutableStateOf(false) }
   val focusRequester = remember { FocusRequester() }
+  var pillWidthPx by remember { mutableIntStateOf(0) }
+
+  val latestDraft by rememberUpdatedState(draft)
+  val latestDictation by rememberUpdatedState(dictation)
+  val latestOnStart by rememberUpdatedState(onDictationStart)
+  val latestOnCancelChange by rememberUpdatedState(onDictationCancelChange)
+  val latestOnEnd by rememberUpdatedState(onDictationEnd)
+  val latestOnCancel by rememberUpdatedState(onDictationCancel)
+  val latestPillWidthPx by rememberUpdatedState(pillWidthPx)
+  val micZonePx = with(density) { 48.dp.toPx() }
+  val cancelThresholdPx = with(density) { 72.dp.toPx() }
 
   Surface(
     color = cs.background,
@@ -240,43 +290,215 @@ fun KeelChatComposer(
           }
         }
 
+        val pillBg = when {
+          dictation.recording && dictation.cancelling -> sem.dangerContainer
+          dictation.recording -> cs.primaryContainer
+          dictation.transcribing -> cs.surfaceContainerHighest
+          else -> cs.surfaceContainerHigh
+        }
+        val pillBorder = when {
+          dictation.recording && dictation.cancelling -> BorderStroke(1.5.dp, sem.danger)
+          dictation.recording -> BorderStroke(1.5.dp, cs.primary)
+          else -> null
+        }
+
         Surface(
           shape = CircleShape,
-          color = cs.surfaceContainerHigh,
-          modifier = Modifier.weight(1f),
+          color = pillBg,
+          border = pillBorder,
+          modifier = Modifier
+            .weight(1f)
+            .onSizeChanged { pillWidthPx = it.width }
+            .pointerInput(Unit) {
+              awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (latestDictation.transcribing || latestDictation.recording) return@awaitEachGesture
+                val width = latestPillWidthPx
+                val inMicZone = width > 0 && down.position.x >= (width - micZonePx)
+                val shouldHoldEmpty = !inMicZone && latestDraft.isEmpty()
+                if (!inMicZone && !shouldHoldEmpty) return@awaitEachGesture
+
+                val startedHold = if (inMicZone) {
+                  down.consume()
+                  true
+                } else {
+                  val slop = viewConfiguration.touchSlop
+                  val earlyExit = withTimeoutOrNull(220L) {
+                    while (true) {
+                      val ev = awaitPointerEvent(PointerEventPass.Initial)
+                      val ch = ev.changes.firstOrNull { it.id == down.id }
+                        ?: return@withTimeoutOrNull true
+                      if (!ch.pressed) return@withTimeoutOrNull true
+                      val dx = ch.position.x - down.position.x
+                      val dy = ch.position.y - down.position.y
+                      if ((dx * dx + dy * dy) > (slop * slop)) {
+                        return@withTimeoutOrNull true
+                      }
+                    }
+                  }
+                  earlyExit == null
+                }
+                if (!startedHold) return@awaitEachGesture
+
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                latestOnStart()
+
+                var cancelling = false
+                while (true) {
+                  val ev = awaitPointerEvent(PointerEventPass.Initial)
+                  val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                  ch.consume()
+                  if (!ch.pressed) {
+                    if (cancelling) latestOnCancel() else latestOnEnd()
+                    break
+                  }
+                  val nextCancel = (ch.position.x - down.position.x) < -cancelThresholdPx
+                  if (nextCancel != cancelling) {
+                    cancelling = nextCancel
+                    latestOnCancelChange(nextCancel)
+                  }
+                }
+              }
+            },
         ) {
-          Box(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 16.dp, vertical = 12.dp),
-            contentAlignment = Alignment.CenterStart,
-          ) {
-            if (draft.isEmpty()) {
-              Text(
-                text = placeholder,
-                style = MaterialTheme.typography.bodyLarge,
-                color = cs.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+          when {
+            dictation.recording -> {
+              val sec = (dictation.elapsedMs / 1000L).coerceAtLeast(0L)
+              val timerText = "${sec / 60}:${(sec % 60).toString().padStart(2, '0')}"
+              val accentColor = if (dictation.cancelling) sem.danger else cs.primary
+              val textColor = if (dictation.cancelling) sem.onDangerContainer else cs.onPrimaryContainer
+              val infinite = rememberInfiniteTransition(label = "dictationPulse")
+              val dotAlpha by infinite.animateFloat(
+                initialValue = 1f,
+                targetValue = 0.35f,
+                animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
+                label = "dotAlpha",
               )
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(sem.danger.copy(alpha = dotAlpha)),
+                )
+                Text(
+                  text = timerText,
+                  style = MaterialTheme.typography.labelMedium,
+                  fontFamily = FontFamily.Monospace,
+                  fontWeight = FontWeight.SemiBold,
+                  color = textColor,
+                )
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(2.dp),
+                  modifier = Modifier.height(18.dp),
+                ) {
+                  val weights = listOf(0.45f, 0.85f, 1.0f, 0.65f, 0.8f)
+                  for (w in weights) {
+                    val hDp = (5f + 13f * (dictation.rmsLevel * w).coerceIn(0f, 1f)).roundToInt().dp
+                    Box(
+                      modifier = Modifier
+                        .width(2.5.dp)
+                        .height(hDp)
+                        .clip(CircleShape)
+                        .background(accentColor),
+                    )
+                  }
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                  text = if (dictation.cancelling) "Release to cancel" else "← Slide to cancel",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = textColor.copy(alpha = if (dictation.cancelling) 1f else 0.85f),
+                  maxLines = 1,
+                )
+              }
             }
-            BasicTextField(
-              value = draft,
-              onValueChange = onDraftChange,
-              textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
-              cursorBrush = SolidColor(cs.primary),
-              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-              keyboardActions = KeyboardActions(
-                onSend = {
-                  if (draft.isNotBlank()) onSendText()
-                },
-              ),
-              maxLines = 4,
-              modifier = Modifier
-                .fillMaxWidth()
-                .focusRequester(focusRequester)
-                .semantics { contentDescription = "Message input" },
-            )
+            dictation.transcribing -> {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(14.dp),
+                  strokeWidth = 2.dp,
+                  color = cs.primary,
+                )
+                Text(
+                  text = "Transcribing…",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = cs.onSurfaceVariant,
+                  maxLines = 1,
+                )
+              }
+            }
+            else -> {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Box(
+                  modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 7.dp),
+                  contentAlignment = Alignment.CenterStart,
+                ) {
+                  if (draft.isEmpty()) {
+                    Text(
+                      text = placeholder,
+                      style = MaterialTheme.typography.bodyLarge,
+                      color = cs.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
+                    cursorBrush = SolidColor(cs.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                      onSend = {
+                        if (draft.isNotBlank()) onSendText()
+                      },
+                    ),
+                    maxLines = 4,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .focusRequester(focusRequester)
+                      .semantics { contentDescription = "Message input" },
+                  )
+                }
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .semantics { contentDescription = "Hold to dictate" },
+                ) {
+                  Icon(
+                    KeelIcons.Mic,
+                    contentDescription = null,
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+            }
           }
         }
 
@@ -305,16 +527,16 @@ fun KeelChatComposer(
               Icon(KeelIcons.Stop, contentDescription = null, tint = sem.danger, modifier = Modifier.size(18.dp))
             }
           }
-          else -> Surface(
+          isMeta -> Surface(
             onClick = onStartVoice,
             shape = CircleShape,
             color = cs.primary,
             modifier = Modifier
               .size(44.dp)
-              .semantics { contentDescription = "Tap to speak" },
+              .semantics { contentDescription = "Start Meta live voice" },
           ) {
             Box(contentAlignment = Alignment.Center) {
-              Icon(KeelIcons.Mic, contentDescription = null, tint = cs.onPrimary, modifier = Modifier.size(20.dp))
+              Icon(KeelIcons.LiveVoice, contentDescription = null, tint = cs.onPrimary, modifier = Modifier.size(20.dp))
             }
           }
         }

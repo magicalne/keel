@@ -72,6 +72,7 @@ import dev.keel.app.ui.components.UnreadPill
 import dev.keel.app.ui.components.sessionStatusColor
 import dev.keel.app.ui.theme.KeelIcons
 import dev.keel.app.ui.theme.LocalKeelSemantics
+import dev.keel.app.voice.DictationUiState
 
 /**
  * Chat-First home screen for Keel Android ADE.
@@ -87,6 +88,11 @@ fun TalkScreen(
   onSendText: () -> Unit,
   onStartVoice: () -> Unit,
   onAbort: () -> Unit,
+  dictation: DictationUiState = DictationUiState(),
+  onDictationStart: () -> Unit = {},
+  onDictationCancelChange: (Boolean) -> Unit = {},
+  onDictationEnd: () -> Unit = {},
+  onDictationCancel: () -> Unit = {},
   onOpenMission: (String) -> Unit,
   onOpenMissionsHub: () -> Unit,
   onApprove: (String) -> Unit,
@@ -688,14 +694,16 @@ fun TalkScreen(
 
     // 6. Always-visible Chat Composer (no bottom tab bar!)
     val composerPlaceholder = when {
-      inMeta -> "Message Meta… (@ for repo)"
-      !activeSess?.worktreeBranch.isNullOrBlank() -> "Message ${activeSess!!.worktreeBranch}…"
-      else -> "Message ${activeSess?.repoName ?: "agent"}…"
+      inMeta -> "Message Meta… (or hold)"
+      !activeSess?.worktreeBranch.isNullOrBlank() -> "Message ${activeSess!!.worktreeBranch}… (or hold)"
+      else -> "Message ${activeSess?.repoName ?: "agent"}… (or hold)"
     }
     KeelChatComposer(
       draft = draft,
       placeholder = composerPlaceholder,
       isBusy = isBusy,
+      isMeta = inMeta,
+      dictation = dictation,
       repos = state.repos,
       recentRepoIds = recentRepoIds,
       canDiff = !inMeta || state.activeRepo != null,
@@ -703,6 +711,10 @@ fun TalkScreen(
       onSendText = onSendText,
       onStartVoice = onStartVoice,
       onAbort = onAbort,
+      onDictationStart = onDictationStart,
+      onDictationCancelChange = onDictationCancelChange,
+      onDictationEnd = onDictationEnd,
+      onDictationCancel = onDictationCancel,
       onOpenModelConfig = onOpenModelConfig,
       onOpenDiff = onOpenDiff,
       onOpenMissions = onOpenMissionsHub,

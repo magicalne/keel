@@ -791,6 +791,13 @@
       "type": "interrupt"
     },
     {
+      "type": "interrupt",
+      "playedMs": 1250
+    },
+    {
+      "type": "commit"
+    },
+    {
       "type": "playback_done"
     }
   ],
@@ -835,9 +842,23 @@
       "rate": 24000
     },
     {
+      "type": "tts_pause",
+      "id": "a-2"
+    },
+    {
+      "type": "tts_resume",
+      "id": "a-2"
+    },
+    {
       "type": "tts_end",
       "id": "a-1",
       "interrupted": false
+    },
+    {
+      "type": "tts_end",
+      "id": "a-2",
+      "interrupted": true,
+      "spokenText": "On it. Spawned"
     },
     {
       "type": "voice_error",

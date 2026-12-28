@@ -131,8 +131,19 @@ async function downloadWithRetry(job: DownloadJob): Promise<void> {
   throw lastErr ?? new Error("download failed");
 }
 
-function buildJobs(root: string, opts: { stt: boolean; ttsSet: Set<string> }): DownloadJob[] {
+function buildJobs(
+  root: string,
+  opts: { stt: boolean; turn: boolean; ttsSet: Set<string> },
+): DownloadJob[] {
   const jobs: DownloadJob[] = [];
+  if (opts.turn) {
+    jobs.push({
+      url: "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx",
+      dest: join(root, "vad", "smart-turn-v3.2-cpu.onnx"),
+      minBytes: 5 * 1024 * 1024,
+      note: "Turn: smart-turn-v3.2-cpu.onnx (Pipecat prosodic EOU)",
+    });
+  }
   if (opts.stt) {
     jobs.push({
       url: "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/main/parakeet-unified-en-0.6b-Q8_0.gguf",
@@ -175,6 +186,7 @@ function buildJobs(root: string, opts: { stt: boolean; ttsSet: Set<string> }): D
 export async function runSetupVoice(argv: string[]): Promise<number> {
   const ttsFlag = argv.find((a) => a.startsWith("--tts="))?.slice(6);
   const stt = !argv.includes("--no-stt");
+  const turn = !argv.includes("--no-turn");
   const checkOnly = argv.includes("--check") || argv.includes("--dry-run");
   const ttsSet = new Set<string>(argv.includes("--all") ? ["piper", "kokoro"] : []);
   if (!argv.includes("--all") && ttsFlag !== "none") {
@@ -182,7 +194,7 @@ export async function runSetupVoice(argv: string[]): Promise<number> {
   }
 
   const root = modelsRoot();
-  const jobs = buildJobs(root, { stt, ttsSet });
+  const jobs = buildJobs(root, { stt, turn, ttsSet });
   console.log(`Keel voice setup → ${root}\n`);
 
   if (checkOnly) {
